@@ -39,7 +39,7 @@
         <jboss.logging.version>3.6.3.Final</jboss.logging.version>
         <!-- Test-only: mocks KeycloakSession / KeycloakTransactionManager / the jnats Connection
              in AiacEventListenerProviderTest. -->
-        <mockito.version>5.24.0</mockito.version>
+        <mockito.version>5.25.0</mockito.version>
     </properties>
 
     <dependencies>
