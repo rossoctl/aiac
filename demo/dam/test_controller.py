@@ -68,6 +68,7 @@ class FakeDam:
         self.requests: list[dict] = []
         self.get_status = 200
         self.put_status = 200
+        self.policy = {"text": "", "version": 0, "rulesVersion": None, "rules": []}
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -97,6 +98,8 @@ class FakeDam:
                 self._record()
                 if not self._authorized():
                     return
+                if self.path == "/internal/sentry/company-policy":
+                    return self._answer(200, fake.policy)
                 m = re.fullmatch(r"/internal/sentry/agents/([^/]+)/tool-rules", self.path)
                 if self.get_status_override():
                     return
@@ -114,8 +117,20 @@ class FakeDam:
                 req = self._record()
                 if not self._authorized():
                     return
+                if self.path == "/internal/sentry/company-rules":
+                    body = req["body"]
+                    if body["version"] != fake.policy["version"]:
+                        return self._answer(409, {"error": "stale-version", "message": "the policy moved on"})
+                    fake.policy = {**fake.policy, "rulesVersion": body["version"], "rules": [
+                        {**r, "agents": [{"id": a, "name": None} for a in r["agents"]]} for r in body["rules"]]}
+                    return self._answer(200, {"version": body["version"], "written": len(body["rules"])})
                 if fake.put_status != 200:
                     return self._answer(fake.put_status, {"error": "invalid_rules", "message": "rule 3: bad mode"})
+                m = re.fullmatch(r"/internal/sentry/agents/([^/]+)/connections/([^/]+)/tool-rules", self.path)
+                for conn in fake.connections.get(m[1], []) if m else []:
+                    if conn["connection"] == m[2]:
+                        conn["rules"] = [r for r in conn.get("rules") or [] if r.get("origin") != "description"] + [
+                            {**r, "origin": "description"} for r in req["body"]["rules"]]
                 n = len(req["body"]["rules"])
                 self._answer(200, {"written": n, "unchanged": 0, "removed": 0, "skipped": []})
 
@@ -176,7 +191,8 @@ def test_onboarding_writes_the_rules_to_dam(dam):
     kube, state = FakeKube([cr("agent-w", sentry=True)]), {}
     run(dam, kube, state)
 
-    get, put = dam.requests
+    get, put, reread = dam.requests
+    assert (reread["method"], reread["path"]) == ("GET", get["path"]), "what DAM holds after the write is read"
     assert (get["method"], get["path"], get["auth"]) == ("GET", "/internal/sentry/agents/agent-w/tool-rules",
                                                          f"Bearer {TOKEN}")
     assert put["path"] == "/internal/sentry/agents/agent-w/connections/conn-1/tool-rules"
@@ -324,3 +340,149 @@ def test_the_reason_names_the_limit_that_speaks_of_the_tool():
     assert reason_for("issue_write.close", "allow", "rule", qa).startswith("It reads an issue and its history")
     assert reason_for("merge_pull_request", "deny", "rule", DESCRIPTIONS[3]) == "Does not merge."
     assert reason_for("get_me", "deny", "no rule grants it", "x" * 2000) == "x" * 1000
+
+
+def test_description_rules_dam_cleared_are_written_again_without_the_llm(dam, stub_prb):
+    """Setting a Connection's tool mode clears every grant's tool rules on purpose; the onboarder
+    notices on its next loop and writes the rules it already decided again, with no LLM call."""
+    dam.connections["agent-w"] = [github(tools=["issue_read", "issue_write", "add_issue_comment"])]
+    kube, state = FakeKube([cr("agent-w", sentry=True)]), {}
+    run(dam, kube, state)
+    (first,) = dam.puts()
+    calls = len(stub_prb)
+    run(dam, kube, state)
+    assert len(dam.puts()) == 1, "nothing changed in DAM: nothing is written"
+
+    dam.connections["agent-w"][0]["rules"] = []  # the owner set the Connection's tool mode
+    run(dam, kube, state)
+    assert len(dam.puts()) == 2
+    assert dam.puts()[1]["body"] == first["body"]
+    assert len(stub_prb) == calls, "the rules already decided are reused"
+    run(dam, kube, state)
+    assert len(dam.puts()) == 2
+
+
+def test_a_description_rule_dam_holds_differently_is_written_again(dam):
+    dam.connections["agent-w"] = [github(tools=["issue_read", "issue_write"])]
+    kube, state = FakeKube([cr("agent-w", sentry=True)]), {}
+    run(dam, kube, state)
+    rules = dam.connections["agent-w"][0]["rules"]
+    close = next(r for r in rules if r["operation"] == "close")
+    close["mode"] = "allow"
+    run(dam, kube, state)
+    assert len(dam.puts()) == 2
+    rewritten = {(r["tool"], r["operation"]): r["mode"] for r in dam.puts()[1]["body"]["rules"]}
+    assert rewritten[("issue_write", "close")] == "block"
+
+
+class FakeKeycloak:
+    def roles(self) -> list[str]:
+        return ["developer", "tester"]
+
+    def holders(self, roles: list[str]) -> dict[str, list[str]]:
+        return {"developer": ["alice"], "tester": ["bob"]}
+
+
+class CompanyKube(FakeKube):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.companies: list[dict] = []
+
+    def save_company(self, company: dict) -> None:
+        self.companies.append(json.loads(json.dumps(company)))
+
+
+STORY = ("Only testers close an issue, and the QA sign-off agent is used by testers only. "
+         "Personal data must not be sent to an untrusted external destination.")
+
+
+@pytest.fixture
+def company(monkeypatch, dam):
+    """The company step with the split's LLM pass stubbed, OPA's writes recorded and the dg catalogue
+    empty."""
+    import company_policy
+
+    splits: list[str] = []
+    opa: list[tuple[str, dict]] = []
+
+    def split(text, operations, agents, roles, catalog):
+        splits.append(text)
+        return company_policy.Split(
+            role_rules=[
+                company_policy.RoleRule(text="Only testers close an issue.",
+                                        operations=["github-mcp.issue_write.close"], roles=["tester"]),
+                company_policy.RoleRule(text="The QA sign-off agent is used by testers only.",
+                                        agents=["qa-signoff"], roles=["tester"]),
+            ],
+            data_rules=[company_policy.DataRule(text="Personal data must not be sent to an untrusted external "
+                                                     "destination.", dg_rules=["DG-001"])],
+        )
+
+    monkeypatch.setattr(company_policy, "split", split)
+    monkeypatch.setattr(company_policy, "dg_catalog", lambda path: [{"id": "DG-001"}])
+    monkeypatch.setattr(controller, "opa_put", lambda path, value: opa.append((path, value)))
+    kube = CompanyKube()
+    enforcing = {"agent-q": {"name": "qa-signoff", "description": "Final QA review."}}
+    state: dict = {}
+
+    def step() -> None:
+        nonlocal state
+        state = controller.company_step(kube, FakeKeycloak(), state, json.loads(CATALOGUE), enforcing,
+                                        controller.DamApi(dam.url, TOKEN))
+
+    return {"splits": splits, "opa": opa, "kube": kube, "step": step}
+
+
+def company_puts(dam: FakeDam) -> list[dict]:
+    return [r for r in dam.puts() if r["path"] == "/internal/sentry/company-rules"]
+
+
+def test_the_split_writes_only_access_control_rules_to_dam(dam, company):
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    (put,) = company_puts(dam)
+    assert put["auth"] == f"Bearer {TOKEN}"
+    assert put["body"] == {"version": 1, "rules": [
+        {"text": "Only testers close an issue.",
+         "operations": [{"host": "api.githubcopilot.com", "tool": "issue_write", "operation": "close"}],
+         "agents": [], "roles": ["tester"]},
+        {"text": "The QA sign-off agent is used by testers only.", "operations": [], "agents": ["agent-q"],
+         "roles": ["tester"]},
+    ]}
+    assert "DG-001" not in json.dumps(put["body"]) and "Personal data" not in json.dumps(put["body"])
+    # The data rules still go to dg, as before.
+    applied = [v for p, v in company["opa"] if p == "company" and v.get("status") == "applied"]
+    assert applied and applied[-1]["dg_rules"] == ["DG-001"]
+
+    company["step"]()
+    assert len(company_puts(dam)) == 1 and company["splits"] == [STORY]
+
+
+def test_a_new_version_replaces_the_rules_and_missing_ones_are_written_again(dam, company):
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    dam.policy = {**dam.policy, "text": STORY + " Developers may comment.", "version": 2}
+    company["step"]()
+    assert [p["body"]["version"] for p in company_puts(dam)] == [1, 2]
+    assert len(company["splits"]) == 2
+
+    dam.policy = {**dam.policy, "rules": []}  # DAM lost its rules: written again, no new split
+    company["step"]()
+    assert len(company_puts(dam)) == 3 and len(company["splits"]) == 2
+
+    dam.policy = {**dam.policy, "version": 3}  # the same text saved again: the split holds
+    company["step"]()
+    assert company_puts(dam)[-1]["body"]["version"] == 3 and len(company["splits"]) == 2
+
+
+def test_a_stale_version_is_left_to_the_next_loop(dam, company, monkeypatch):
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    real = controller.DamApi.company_policy
+    monkeypatch.setattr(controller.DamApi, "company_policy",
+                        lambda self: {**real(self), "version": 1} if dam.policy["version"] == 2 else real(self))
+    dam.policy = {**dam.policy, "version": 2}
+    company["step"]()
+    assert dam.policy["rulesVersion"] is None
+    monkeypatch.setattr(controller.DamApi, "company_policy", real)
+    company["step"]()
+    assert dam.policy["rulesVersion"] == 2

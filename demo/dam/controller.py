@@ -19,11 +19,18 @@ retried after ``RETRY_SECONDS``. An agent deleted or turned off is dropped from
 the state; DAM removes its rules with its grants. The decided set is kept in a
 ConfigMap, so a restart does not onboard again.
 
-It also keeps OPA's ``data.dam.names`` (every Sentry agent's name, for the dg
-bridge) and ``data.dam.company`` current: the company security policy an
-operator writes in DAM, read from DAM's in-cluster MCP policy API, split once per
-version into role rules and data rules (``company_policy.py``), with the role
-rules' holders read from Keycloak on every loop.
+It also keeps the company security policy's rules current. The policy an
+operator writes in DAM is read from DAM's internal Sentry API and split once per
+version into role rules and data rules (``company_policy.py``). The role rules,
+who may do what, go to DAM as its company rules (``PUT .../company-rules``),
+which DAM's own policy decides every call from; they are written again whenever
+DAM does not hold them. The data rules stay dg's: OPA's ``data.dam.company`` and
+``data.dam.names`` (every Sentry agent's name, for the dg bridge) are kept as
+before, with the role rules' holders read from Keycloak on every loop.
+
+An agent's description rules are written again, with no LLM, when DAM no longer
+holds what the last write left there (a change of a Connection's tool mode
+clears them on purpose), from the rules already decided.
 
 Standard library only (beyond aiac itself): the Kubernetes API is read with the
 pod's ServiceAccount token, DAM with ``SENTRY_SERVICE_TOKEN``.
@@ -34,7 +41,7 @@ Environment:
   POLL_SECONDS (5), RETRY_SECONDS (60), TOOLS_FILE, CONNECTION (github-mcp, the
   company policy's operation prefix), MCP_HOST (api.githubcopilot.com),
   AIAC_POLICY_FILE, LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, DAM_API_URL,
-  SENTRY_SERVICE_TOKEN, MCP_POLICY_SERVICE_TOKEN, DG_RULES_FILE, KEYCLOAK_URL,
+  SENTRY_SERVICE_TOKEN, DG_RULES_FILE, KEYCLOAK_URL,
   KEYCLOAK_REALM, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET.
 """
 
@@ -70,10 +77,9 @@ TOOLS_FILE = Path(os.environ.get("TOOLS_FILE", Path(__file__).resolve().parent /
 CONNECTION = os.environ.get("CONNECTION", "github-mcp")
 MCP_HOST = os.environ.get("MCP_HOST", "api.githubcopilot.com")
 POLICY_FILE = Path(os.environ.get("AIAC_POLICY_FILE", Path(__file__).resolve().parent / "policy.md"))
-# The company security policy an operator writes in DAM, read from DAM's in-cluster MCP policy API.
+# DAM's internal Sentry API: tool rules and the company security policy.
 DAM_API_URL = os.environ.get("DAM_API_URL", "").rstrip("/")
-DAM_API_TOKEN = os.environ.get("MCP_POLICY_SERVICE_TOKEN", "")
-# The token of DAM's internal Sentry API (tool rules). Never logged.
+# The token of DAM's internal Sentry API. Never logged.
 SENTRY_SERVICE_TOKEN = os.environ.get("SENTRY_SERVICE_TOKEN", "")
 # At most this many rules in one write to DAM.
 MAX_RULES = 500
@@ -229,6 +235,16 @@ class DamApi:
                 f"/connections/{urllib.parse.quote(connection_id, safe='')}/tool-rules")
         return self._call("PUT", path, {"rules": rules})
 
+    def company_policy(self) -> dict:
+        """The company security policy an operator wrote in DAM: {text, version, rulesVersion, rules}, where
+        rules are the company rules DAM holds now, of version rulesVersion."""
+        return self._call("GET", "/internal/sentry/company-policy")
+
+    def put_company_rules(self, version: int, rules: list[dict]) -> dict:
+        """Replace DAM's company rules with the access-control rules of one policy version: {version, written}.
+        DAM answers 409 (stale-version) when the policy is no longer at that version."""
+        return self._call("PUT", "/internal/sentry/company-rules", {"version": version, "rules": rules})
+
 
 def held_catalogue(tools: dict, connection: dict) -> dict:
     """The catalogue restricted to what the Connection holds: the tools DAM lists (all of them
@@ -264,22 +280,55 @@ def tool_rules(decided: dict) -> list[dict]:
     return rules
 
 
-def dam_company_policy() -> dict:
-    """The company security policy from DAM: {text, version, updatedAt, updatedByEmail}."""
-    request = urllib.request.Request(
-        DAM_API_URL + "/internal/mcp-policy/company-policy",
-        headers={"authorization": f"Bearer {DAM_API_TOKEN}", "accept": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return json.load(response)
+def dam_company_rules(found: company_policy.Split, names: dict[str, str]) -> list[dict]:
+    """The split's access-control rules (its role rules) as DAM's company rules: each sentence, the
+    operations it covers on ``MCP_HOST`` ({host, tool, operation}, operation None for the whole tool),
+    the agents it covers by id, and its roles. Data rules never go to DAM: they stay dg's."""
+    prefix = f"{CONNECTION}."
+    out = []
+    for rule in found.role_rules:
+        operations = []
+        for name in sorted(rule.operations):
+            tool, _, operation = name.removeprefix(prefix).partition(".")
+            operations.append({"host": MCP_HOST, "tool": tool, "operation": operation or None})
+        out.append({"text": rule.text, "operations": operations,
+                    "agents": sorted(names[a] for a in rule.agents if a in names), "roles": sorted(rule.roles)})
+    return out
 
 
-def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, tools: dict, enforcing: dict) -> dict:
-    """Keep OPA's ``data.dam.company`` current. A new policy version is split once (one LLM
-    pass); the holders of the rules' roles are read from Keycloak on every loop, with no LLM. While
-    a version is being split, or when it could not be, every call a company rule could cover is
-    denied (``status`` pending or failed): a rule is never assumed applied."""
-    policy = dam_company_policy()
+def _comparable(rules: list[dict]) -> list:
+    """Company rules in an order-free form, to tell whether DAM holds what Sentry would write."""
+    return [[r["text"], sorted((o["host"], o["tool"], o["operation"] or "") for o in r["operations"]),
+             sorted(a["id"] if isinstance(a, dict) else a for a in r["agents"]), sorted(r["roles"])]
+            for r in rules]
+
+
+def write_company_rules(dam: DamApi, policy: dict, rules: list[dict]) -> bool:
+    """Write the version's company rules to DAM unless DAM holds them already. Returns whether DAM
+    holds them afterwards; a stale version (the operator saved again) is left to the next loop."""
+    if policy.get("rulesVersion") == policy["version"] and _comparable(policy.get("rules") or []) == _comparable(rules):
+        return True
+    try:
+        answer = dam.put_company_rules(policy["version"], rules)
+    except DamError as err:
+        if err.status == 409:
+            log("company-rules-stale", version=policy["version"])
+            return False
+        raise
+    log("company-rules-written", version=policy["version"], rules=answer.get("written"),
+        reason="split" if policy.get("rulesVersion") != policy["version"] else "missing or changed in DAM")
+    return True
+
+
+def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, tools: dict, enforcing: dict,
+                 dam: DamApi) -> dict:
+    """Keep the company rules current. A new policy version is split once (one LLM pass). Its
+    access-control rules are written to DAM, which decides every call from them, and written again,
+    with no LLM, whenever DAM does not hold them. Its data rules go to OPA's ``data.dam.company`` for
+    dg, as before, with the holders of the role rules' roles read from Keycloak on every loop. While a
+    version is being split, or when it could not be, ``data.dam.company`` says so (``status`` pending or
+    failed) and DAM keeps the earlier version's rules: a rule is never assumed applied."""
+    policy = dam.company_policy()
     names = {a["name"]: i for i, a in enforcing.items()}
     material = hashlib.sha256(json.dumps([policy["text"], sorted(names), RENDER_COMPANY]).encode()).hexdigest()[:16]
     if state.get("material") != material:
@@ -300,7 +349,11 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, too
         kube.save_company(state)
         log("company-policy-split", version=policy["version"], role_rules=len(found.role_rules),
             data_rules=len(found.data_rules), unmatched=found.unmatched)
+    if state.get("version") != policy["version"]:
+        state = {**state, "version": policy["version"]}  # the same text saved again: the split holds
+        kube.save_company(state)
     found = company_policy.Split.model_validate(state["split"])
+    write_company_rules(dam, policy, dam_company_rules(found, names))
     roles = sorted({r for rule in found.role_rules for r in rule.roles})
     rendered = company_policy.render(found, state["version"], keycloak.holders(roles), names)
     opa_put("company", {**rendered, "status": "applied"})
@@ -338,6 +391,46 @@ def onboard(dam: DamApi, agent: dict, connections: list[dict], tools: dict, deci
     return out
 
 
+def held_description_rules(connections: list[dict]) -> dict[str, list]:
+    """The rules from the description DAM holds on each Connection to ``MCP_HOST``, order-free."""
+    return {c["connection"]: sorted([r["tool"], r.get("operation") or "", r["mode"], r.get("reason") or ""]
+                                    for r in c.get("rules") or [] if r.get("origin") == "description")
+            for c in connections if c.get("host") == MCP_HOST}
+
+
+def held_now(dam: DamApi, agent_id: str) -> dict[str, list] | None:
+    """What DAM holds right after a write, so a later loop can tell when it is gone; None when DAM
+    could not be read, which the next loop then repairs."""
+    try:
+        return held_description_rules(dam.connections(agent_id))
+    except Exception:  # noqa: BLE001 - only the comparison is lost
+        return None
+
+
+def rewrite_if_missing(dam: DamApi, kube: Kube, agents: dict, agent_id: str, connections: list[dict]) -> None:
+    """DAM no longer holds the description rules the last write left, as when a Connection's tool
+    mode was set, which clears every grant's rules on purpose: write the decided rules again, with no
+    LLM. A rule a person set meanwhile still wins in DAM."""
+    known = agents[agent_id]
+    held = held_description_rules(connections)
+    if known.get("held") == held:
+        return
+    for conn_id, conn in sorted(known.get("connections", {}).items()):
+        if conn_id not in held:
+            continue
+        rules = tool_rules({"tools": conn["tools"]})
+        try:
+            answer = dam.put_rules(agent_id, conn_id, rules)
+        except Exception as err:  # noqa: BLE001 - tried again next loop
+            log("rules-rewrite-failed", agent=agent_id, connection=conn_id, error=type(err).__name__,
+                detail=str(err)[:300])
+            return
+        log("rules-rewritten", agent=agent_id, connection=conn_id, rules=len(rules),
+            written=answer.get("written"), skipped=answer.get("skipped") or [])
+    known["held"] = held_now(dam, agent_id)
+    kube.save_data(agents)
+
+
 def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, decide_fn=decide) -> dict:
     """One loop of the onboarding: drop the agents deleted or turned off, and onboard each agent
     with Sentry on whose fingerprint changed (or whose failed onboarding is due for a retry).
@@ -365,7 +458,10 @@ def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, dec
             log("onboarding-failed", agent=agent_id, error=type(err).__name__, detail=str(err)[:300])
             continue
         fp = fingerprint(agent, catalogue, policy, [c for c in connections if c.get("host") == MCP_HOST])
-        if known and known.get("fingerprint") == fp and (known.get("status") == "decided" or not retry_due):
+        if known and known.get("fingerprint") == fp and known.get("status") == "decided":
+            rewrite_if_missing(dam, kube, agents, agent_id, connections)
+            continue
+        if known and known.get("fingerprint") == fp and not retry_due:
             continue
         if not agent["description"]:
             agents[agent_id] = state_entry(agent, "failed", fp, error="the agent has no description")
@@ -382,6 +478,7 @@ def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, dec
             log("onboarding-failed", agent=agent_id, error=type(err).__name__, detail=str(err)[:300])
             continue
         agents[agent_id] = state_entry(agent, "decided", fp, connections=decided)
+        agents[agent_id]["held"] = held_now(dam, agent_id)
         kube.save_data(agents)
         decisions = [t for c in decided.values() for t in c["tools"].values()]
         allowed = sorted(n for c in decided.values() for n, t in c["tools"].items() if t["effect"] == "allow")
@@ -406,7 +503,7 @@ def main() -> None:
             # Every Sentry agent's name, so the dg bridge can apply per-agent config by name.
             opa_put("names", {i: a["name"] for i, a in enforcing.items()})
             try:
-                company = company_step(kube, keycloak, company, json.loads(catalogue), enforcing)
+                company = company_step(kube, keycloak, company, json.loads(catalogue), enforcing, dam)
             except Exception as err:  # noqa: BLE001 - DAM or Keycloak unreachable: no rule is applied
                 opa_put("company", {"version": company.get("version", -1), "status": "unavailable"})
                 log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
