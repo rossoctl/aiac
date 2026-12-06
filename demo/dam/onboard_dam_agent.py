@@ -9,9 +9,11 @@ facts and calls aiac's unmodified Policy Rules Builder:
   ``<connection>.<tool>``, with the tool's own description.
 - Policy: the organisation policy in ``AIAC_POLICY_FILE`` (demo/dam/policy.md).
 
-The PRB's rules become a decision document for the MCP policy service (the PDP
-behind DAM's MCP policy enforcement point): one entry per tool, allow or deny,
-with the PRB's reasoning. A tool no rule mentions is denied.
+The PRB's rules become a decision document: one entry per tool (per operation for a tool such
+as ``issue_write``), allow or deny, with the reason, which is the description's own words quoted
+verbatim. A tool no rule mentions is denied. The controller (``controller.py``) writes the
+decisions to DAM as the tool rules of the agent's MCP Connection; nothing here renders Rego or
+talks to an OPA.
 
 Usage (from the aiac repo root, LLM_BASE_URL / LLM_MODEL / LLM_API_KEY set):
   .venv/bin/python demo/dam/onboard_dam_agent.py --agent-json agent.json \
@@ -38,36 +40,13 @@ def load_agent(path: Path) -> dict:
 
 _NEGATION = re.compile(r"\b(never|not|no|without|only|must not|cannot)\b", re.IGNORECASE)
 
-
-def _clause(sentence: str) -> str:
-    """A description sentence as a clause about the agent:
-    "It reports ..." -> "it reports ...", "Reads and summarizes ..." -> "it reads and
-    summarizes ...", and a label such as "Issue triage assistant." -> "it is an issue triage
-    assistant"."""
-    text = sentence.strip().rstrip(".")
-    first, _, rest = text.partition(" ")
-    word = first.lower()
-    if word == "it":
-        return "it " + rest
-    if word.endswith("s") and not word.endswith("ss"):
-        # a verb in the third person: "Reads", "Summarizes", "Writes"
-        return "it " + word + (" " + rest if rest else "")
-    label = text[0].lower() + text[1:]
-    if word in {"a", "an", "the"}:
-        return "it is " + label
-    return "it is " + ("an " if label[0] in "aeiou" else "a ") + label
+# The longest reason DAM keeps for a rule.
+REASON_LIMIT = 1000
 
 
-def statements(description: str) -> tuple[str, str]:
-    """What the agent says it does, and what it says it does not, from its description.
-
-    A sentence with a verb-less label ("Issue triage assistant.") says neither. A sentence that
-    carries a negation ("never", "not", ...) is the agent's own limit; the others are its purpose.
-    """
-    sentences = [x for x in re.split(r"(?<=[.!?])\s+", description.strip()) if x.strip(" .!?")]
-    limits = [_clause(x) for x in sentences if is_limit(x)]
-    purpose = [_clause(x) for x in sentences if not is_limit(x)]
-    return " and ".join(purpose), " and ".join(limits)
+def sentences(description: str) -> list[str]:
+    """The description's sentences, as written."""
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", description.strip()) if x.strip(" .!?")]
 
 
 def is_limit(sentence: str) -> bool:
@@ -79,32 +58,41 @@ def is_limit(sentence: str) -> bool:
 _GENERIC_TOOL_WORDS = {"get", "list", "read", "write", "search", "create", "update", "delete", "add", "to", "and", "or"}
 
 
-def granting_sentence(tool: str, description: str) -> str:
-    """The description sentence that speaks of what the tool does (``add_issue_comment`` ->
-    a sentence about commenting), as a clause; empty when no sentence names it."""
+def speaking_of(tool: str, said: list[str]) -> list[str]:
+    """The sentences that speak of what the tool does (``add_issue_comment`` -> the sentences
+    about commenting, ``issue_write.close`` -> the sentences about closing)."""
     words = [w for w in re.split(r"[_.]", tool.lower()) if w not in _GENERIC_TOOL_WORDS and len(w) > 2]
-    for sentence in re.split(r"(?<=[.!?])\s+", description.strip()):
-        lowered = sentence.lower()
-        if any(w.rstrip("s") in lowered for w in words if w not in {"issue", "issues"}):
-            return _clause(sentence)
-    return ""
+    words = [w.rstrip("s") for w in words if w not in {"issue", "issues"}]
+    return [x for x in said if any(w in x.lower() for w in words)]
 
 
-def reason_for(connection: str, tool: str, agent_name: str, effect: str, basis: str, description: str) -> str:
-    """The reason the agent is told: the policy's ground and the agent's own words, never the
-    mechanism that derived the decision."""
-    purpose, limits = statements(description)
-    subject = f"{connection}.{tool} for agent {agent_name}"
+def granting_sentence(tool: str, description: str) -> str:
+    """The first description sentence that speaks of what the tool does, verbatim; empty when no
+    sentence names it."""
+    found = speaking_of(tool, sentences(description))
+    return found[0] if found else ""
+
+
+def _quote(text: str) -> str:
+    """The description's words as DAM keeps a reason: trimmed, whitespace collapsed, capped."""
+    return " ".join(text.split())[:REASON_LIMIT].strip()
+
+
+def reason_for(tool: str, effect: str, basis: str, description: str) -> str:
+    """The reason a decision is kept with: the description's own words, quoted verbatim, which
+    DAM shows as coming from the Agent's description. For an allow, the sentence that grants the
+    tool; for a deny by a rule, the limit sentences that speak of it (else every limit sentence);
+    for a tool no rule grants, the description itself. Never a paraphrase, never the mechanism
+    that derived the decision."""
+    said = sentences(description)
+    limits = [x for x in said if is_limit(x)]
     if effect == "allow":
-        said = granting_sentence(tool, description) or purpose or description
-        return f"{subject} is allowed: agent states that {said}."
-    if basis == "rule":
-        limit_text = " ".join(x for x in re.split(r"(?<=[.!?])\s+", description.strip()) if is_limit(x))
-        specific = granting_sentence(tool, limit_text) if limit_text else ""
-        said = (f"agent specifically states that {specific or limits}" if limits
-                else f"agent states that {purpose or description}")
-        return f"{subject} is denied: the policy prohibits it, {said}."
-    return f"{subject} is denied: no rule grants it, agent states only that {purpose or description}."
+        chosen = speaking_of(tool, said)[:1] or [x for x in said if not is_limit(x)]
+    elif basis == "rule":
+        chosen = speaking_of(tool, limits) or limits
+    else:
+        chosen = []
+    return _quote(" ".join(chosen) or description)
 
 
 def load_agent_cr(cr: dict) -> dict:
@@ -120,8 +108,8 @@ def load_agent_cr(cr: dict) -> dict:
 def operations(tools: dict) -> dict:
     """The catalogue aiac decides from: each tool, or, for a tool that does several things through
     its arguments (``issue_write`` closes, assigns and edits), each of its operations as
-    ``<tool>.<operation>``. Sentry's MCP policy service derives the same names from a call's
-    arguments, so a description decides a close apart from an assignment."""
+    ``<tool>.<operation>``. DAM's gate reads the same names from a call's arguments, so a
+    description decides a close apart from an assignment."""
     out: dict = {}
     for name, meta in tools.items():
         ops = meta.get("operations")
@@ -170,7 +158,7 @@ def decide(agent: dict, tools: dict, connection: str, host: str) -> dict:
         return {
             "effect": eff,
             "basis": basis,
-            "reason": reason_for(connection, name, agent["name"], eff, basis, agent["description"]),
+            "reason": reason_for(name, eff, basis, agent["description"]),
             "readOnlyHint": tools[name].get("readOnlyHint"),
         }
 
@@ -183,49 +171,6 @@ def decide(agent: dict, tools: dict, connection: str, host: str) -> dict:
         "default": "deny",
         "tools": {name: entry(name) for name in sorted(tools)},
     }
-
-
-def rego_package(agent_id: str) -> str:
-    """The Rego package aiac generates for an agent: ``dam.generated.<agent id, as a Rego name>``."""
-    return "dam.generated." + re.sub(r"[^A-Za-z0-9_]", "_", agent_id)
-
-
-def to_rego(decided: dict) -> str:
-    """The agent's decisions as the Rego module aiac generates and loads into OPA.
-
-    One module per agent: the tools its description grants (``allow``), the tools the policy
-    prohibits for it (``deny``), and the reason an agent is told for every tool it decided.
-    A tool in neither set is not granted. String literals are JSON, which Rego reads as is.
-    """
-    agent, tools = decided["agent"], decided["tools"]
-    allowed = sorted(n for n, t in tools.items() if t["effect"] == "allow")
-    prohibited = sorted(n for n, t in tools.items() if t["effect"] != "allow" and t["basis"] == "rule")
-    q = json.dumps
-    lines = [
-        f"# Generated by aiac for agent {agent['name']} ({agent['id']}), {decided['generated_at']}.",
-        "# From the agent's description and the organisation policy; do not edit by hand.",
-        "# Description: " + " ".join(agent["description"].split()),
-        f"package {rego_package(agent['id'])}",
-        "",
-        "import rego.v1",
-        "",
-        f"name := {q(agent['name'])}",
-        f"connection := {q(decided['connection'])}",
-        f"host := {q(decided['host'])}",
-        "",
-        "# The tools the agent's description grants.",
-        *[f"allow contains {q(n)}" for n in allowed],
-        "",
-        "# The tools the policy prohibits for this agent.",
-        *[f"deny contains {q(n)}" for n in prohibited],
-        "",
-        "# What the agent is told, for every tool decided.",
-        "reasons := {",
-        *[f"\t{q(n)}: {q(tools[n]['reason'])}," for n in sorted(tools)],
-        "}",
-        "",
-    ]
-    return "\n".join(lines)
 
 
 def main() -> int:
