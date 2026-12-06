@@ -3,13 +3,14 @@ operator in DAM, split into the rules Sentry can enforce on an agent's MCP tool 
 
 - **Role rules** (aiac): who may make which operations, or use which agent. Each names the
   operations (``github-mcp.issue_write.close``, ``github-mcp.add_issue_comment``) or the agents it
-  covers, and the Keycloak realm roles a person must hold. Their holders come from Keycloak, so a
-  change of who holds a role needs no new split.
+  covers, and the Keycloak realm roles a person must hold. DAM decides them from the roles of the
+  person's sign-in, so a change of who holds a role needs no new split.
 - **Data rules** (dg): which data may go where. Each maps onto rules of dg's own catalog
   (``DG-001`` ...), so dg's verdict decides them as it decides its shipped rules.
 - **Unmatched**: sentences neither kind expresses, kept for review, never silently dropped.
 
-One LLM pass per policy version (``split``); ``render`` then joins in the holders, with no LLM.
+One LLM pass per policy version (``split``); the role rules then go to DAM and the data rules to
+Sentry's data check, with no LLM.
 The split is kept beside the decisions, so a reviewer sees why a sentence went where.
 """
 
@@ -104,30 +105,8 @@ def checked(found: Split, operations: dict[str, str], agents: dict[str, str], ro
     return out
 
 
-def render(found: Split, version: int, holders: dict[str, list[str]], agent_ids: dict[str, str]) -> dict:
-    """The company rules as OPA data (``data.dam.company``): each role rule with the usernames that
-    hold its roles now, and the agents it covers by id as well as name."""
-    return {
-        "version": version,
-        "role_rules": [
-            {
-                "id": f"R{i + 1}",
-                "text": r.text,
-                "operations": sorted(r.operations),
-                "agents": sorted(agent_ids[a] for a in r.agents),
-                "roles": sorted(r.roles),
-                "holders": sorted({u for role in r.roles for u in holders.get(role, [])}),
-            }
-            for i, r in enumerate(found.role_rules)
-        ],
-        "data_rules": [{"text": r.text, "dg_rules": sorted(r.dg_rules)} for r in found.data_rules],
-        "dg_rules": sorted({d for r in found.data_rules for d in r.dg_rules}),
-        "unmatched": found.unmatched,
-    }
-
-
 class Keycloak:
-    """The realm's roles and who holds them, read with a confidential client's service account
+    """The realm's roles, read with a confidential client's service account
     (``KEYCLOAK_URL``, ``KEYCLOAK_REALM``, ``KEYCLOAK_CLIENT_ID``, ``KEYCLOAK_CLIENT_SECRET``)."""
 
     def __init__(self) -> None:
@@ -156,17 +135,6 @@ class Keycloak:
         token = self._token()
         built_in = {"offline_access", "uma_authorization", f"default-roles-{self.realm}"}
         return sorted(r["name"] for r in self._get(token, "/roles") if r["name"] not in built_in)
-
-    def holders(self, roles: list[str]) -> dict[str, list[str]]:
-        """The usernames of the people who hold each role, service accounts left out."""
-        token = self._token()
-        out: dict[str, list[str]] = {}
-        for role in roles:
-            members = self._get(token, f"/roles/{urllib.parse.quote(role)}/users?max=500")
-            out[role] = sorted(
-                m["username"] for m in members if not m.get("username", "").startswith("service-account-")
-            )
-        return out
 
 
 def dg_catalog(path: str) -> list[dict]:

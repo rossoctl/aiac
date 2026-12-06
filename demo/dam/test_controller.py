@@ -379,8 +379,63 @@ class FakeKeycloak:
     def roles(self) -> list[str]:
         return ["developer", "tester"]
 
-    def holders(self, roles: list[str]) -> dict[str, list[str]]:
-        return {"developer": ["alice"], "tester": ["bob"]}
+
+DATA_RULES_TOKEN = "test-data-rules-token-91c2"
+
+
+class FakeDataCheck:
+    """Sentry's data check, at its HTTP boundary: holds the data rules in memory, as the real one
+    does, and records every request."""
+
+    def __init__(self) -> None:
+        self.held: dict | None = None
+        self.requests: list[dict] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _answer(self, status: int, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _handle(self) -> None:
+                length = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                fake.requests.append({"method": self.command, "path": self.path,
+                                      "auth": self.headers.get("authorization"), "body": body})
+                if self.headers.get("authorization") != f"Bearer {DATA_RULES_TOKEN}":
+                    return self._answer(401, {"error": "unauthorized"})
+                if self.path != "/v1/data-rules":
+                    return self._answer(404, {"error": "not found"})
+                if self.command == "GET":
+                    return self._answer(200, fake.held) if fake.held else self._answer(404, {"error": "none"})
+                if fake.held and body["version"] < fake.held["version"]:
+                    return self._answer(409, {"error": "stale-version"})
+                fake.held = body
+                self._answer(200, {"version": body["version"], "rules": len(body["rules"])})
+
+            do_GET = do_PUT = _handle
+
+            def log_message(self, *args):  # quiet
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def puts(self) -> list[dict]:
+        return [r for r in self.requests if r["method"] == "PUT"]
+
+
+@pytest.fixture
+def data_check():
+    fake = FakeDataCheck()
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()
 
 
 class CompanyKube(FakeKube):
@@ -397,13 +452,12 @@ STORY = ("Only testers close an issue, and the QA sign-off agent is used by test
 
 
 @pytest.fixture
-def company(monkeypatch, dam):
-    """The company step with the split's LLM pass stubbed, OPA's writes recorded and the dg catalogue
-    empty."""
+def company(monkeypatch, dam, data_check):
+    """The company step with the split's LLM pass stubbed, against the fake DAM and the fake data
+    check, with a dg catalogue of one rule."""
     import company_policy
 
     splits: list[str] = []
-    opa: list[tuple[str, dict]] = []
 
     def split(text, operations, agents, roles, catalog):
         splits.append(text)
@@ -420,7 +474,6 @@ def company(monkeypatch, dam):
 
     monkeypatch.setattr(company_policy, "split", split)
     monkeypatch.setattr(company_policy, "dg_catalog", lambda path: [{"id": "DG-001"}])
-    monkeypatch.setattr(controller, "opa_put", lambda path, value: opa.append((path, value)))
     kube = CompanyKube()
     enforcing = {"agent-q": {"name": "qa-signoff", "description": "Final QA review."}}
     state: dict = {}
@@ -428,16 +481,20 @@ def company(monkeypatch, dam):
     def step() -> None:
         nonlocal state
         state = controller.company_step(kube, FakeKeycloak(), state, json.loads(CATALOGUE), enforcing,
-                                        controller.DamApi(dam.url, TOKEN))
+                                        controller.DamApi(dam.url, TOKEN),
+                                        controller.DataCheckApi(data_check.url, DATA_RULES_TOKEN))
 
-    return {"splits": splits, "opa": opa, "kube": kube, "step": step}
+    return {"splits": splits, "kube": kube, "step": step}
 
 
 def company_puts(dam: FakeDam) -> list[dict]:
     return [r for r in dam.puts() if r["path"] == "/internal/sentry/company-rules"]
 
 
-def test_the_split_writes_only_access_control_rules_to_dam(dam, company):
+DATA_SENTENCE = "Personal data must not be sent to an untrusted external destination."
+
+
+def test_the_split_writes_only_access_control_rules_to_dam(dam, company, data_check):
     dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
     company["step"]()
     (put,) = company_puts(dam)
@@ -450,12 +507,45 @@ def test_the_split_writes_only_access_control_rules_to_dam(dam, company):
          "roles": ["tester"]},
     ]}
     assert "DG-001" not in json.dumps(put["body"]) and "Personal data" not in json.dumps(put["body"])
-    # The data rules still go to dg, as before.
-    applied = [v for p, v in company["opa"] if p == "company" and v.get("status") == "applied"]
-    assert applied and applied[-1]["dg_rules"] == ["DG-001"]
+    # The data rules go to the data check instead, with its own token.
+    (written,) = data_check.puts()
+    assert written["auth"] == f"Bearer {DATA_RULES_TOKEN}"
+    assert written["body"] == {"version": 1, "rules": [{"text": DATA_SENTENCE, "dg_rules": ["DG-001"]}]}
 
     company["step"]()
     assert len(company_puts(dam)) == 1 and company["splits"] == [STORY]
+    assert len(data_check.puts()) == 1
+
+
+def test_the_data_rules_are_written_again_when_the_data_check_lost_them(dam, company, data_check):
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    data_check.held = None  # the data check restarted: written again, no new split
+    company["step"]()
+    assert [p["body"]["version"] for p in data_check.puts()] == [1, 1]
+    assert data_check.held == {"version": 1, "rules": [{"text": DATA_SENTENCE, "dg_rules": ["DG-001"]}]}
+    assert company["splits"] == [STORY]
+
+    dam.policy = {**dam.policy, "text": STORY + " Developers may comment.", "version": 2}
+    company["step"]()
+    assert data_check.held["version"] == 2 and len(company["splits"]) == 2
+
+
+def test_a_policy_without_data_rules_writes_none_to_the_data_check(dam, company, data_check, monkeypatch):
+    import company_policy
+
+    monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split())
+    dam.policy = {"text": "Be kind.", "version": 4, "rulesVersion": None, "rules": []}
+    company["step"]()
+    assert data_check.held == {"version": 4, "rules": []}
+
+
+def test_a_newer_version_the_data_check_holds_is_left_alone(dam, company, data_check):
+    data_check.held = {"version": 9, "rules": []}
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    assert data_check.held == {"version": 9, "rules": []}
+    assert len(company_puts(dam)) == 1
 
 
 def test_a_new_version_replaces_the_rules_and_missing_ones_are_written_again(dam, company):

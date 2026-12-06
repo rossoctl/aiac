@@ -10,7 +10,7 @@ decisions back to DAM as that Connection's tool rules: ``allow`` or ``block``,
 each with its reason, the description's own words quoted verbatim. DAM keeps
 the owner's rules and remembered answers and rewrites only the rules that come
 from the description, so the onboarder sends its full set every time. No Rego is
-generated and Sentry's own OPA does not hold tool access.
+generated, and DAM's own policy decides every call.
 
 An agent is onboarded again when its name, its description, its Connections,
 the tool catalogue, the policy or the code that renders its reasons changes. A
@@ -24,20 +24,23 @@ operator writes in DAM is read from DAM's internal Sentry API and split once per
 version into role rules and data rules (``company_policy.py``). The role rules,
 who may do what, go to DAM as its company rules (``PUT .../company-rules``),
 which DAM's own policy decides every call from; they are written again whenever
-DAM does not hold them. The data rules stay dg's: OPA's ``data.dam.company`` and
-``data.dam.names`` (every Sentry agent's name, for the dg bridge) are kept as
-before, with the role rules' holders read from Keycloak on every loop.
+DAM does not hold them. The data rules, which data may go where, never go to
+DAM: they go to Sentry's data check (``PUT /v1/data-rules`` at ``DATA_CHECK_URL``,
+with ``DATA_RULES_TOKEN``), which DAM's gate asks about each call's data and which
+holds them in memory, so they are written again whenever it does not hold them,
+as after a restart.
 
 An agent's description rules are written again, with no LLM, when DAM no longer
 holds what the last write left there (a change of a Connection's tool mode
 clears them on purpose), from the rules already decided.
 
 Standard library only (beyond aiac itself): the Kubernetes API is read with the
-pod's ServiceAccount token, DAM with ``SENTRY_SERVICE_TOKEN``.
+pod's ServiceAccount token, DAM with ``SENTRY_SERVICE_TOKEN``, the data check with
+``DATA_RULES_TOKEN``.
 
 Environment:
   AGENT_NAMESPACE (platform-agents), DATA_NAMESPACE (sentry-dam),
-  DATA_CONFIGMAP (mcp-policy-data), OPA_URL (http://127.0.0.1:8181),
+  DATA_CONFIGMAP (mcp-policy-data), DATA_CHECK_URL (http://127.0.0.1:9191), DATA_RULES_TOKEN,
   POLL_SECONDS (5), RETRY_SECONDS (60), TOOLS_FILE, CONNECTION (github-mcp, the
   company policy's operation prefix), MCP_HOST (api.githubcopilot.com),
   AIAC_POLICY_FILE, LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, DAM_API_URL,
@@ -69,7 +72,10 @@ LOG = logging.getLogger("aiac-dam-onboarder")
 AGENT_NAMESPACE = os.environ.get("AGENT_NAMESPACE", "platform-agents")
 DATA_NAMESPACE = os.environ.get("DATA_NAMESPACE", "sentry-dam")
 DATA_CONFIGMAP = os.environ.get("DATA_CONFIGMAP", "mcp-policy-data")
-OPA_URL = os.environ.get("OPA_URL", "http://127.0.0.1:8181").rstrip("/")
+# Sentry's data check, which holds the company policy's data rules.
+DATA_CHECK_URL = os.environ.get("DATA_CHECK_URL", "http://127.0.0.1:9191").rstrip("/")
+# The token the data check takes for its data rules. Never logged.
+DATA_RULES_TOKEN = os.environ.get("DATA_RULES_TOKEN", "")
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "5"))
 RETRY_SECONDS = float(os.environ.get("RETRY_SECONDS", "60"))
 TOOLS_FILE = Path(os.environ.get("TOOLS_FILE", Path(__file__).resolve().parent / "github-mcp-tools.json"))
@@ -151,17 +157,6 @@ class Kube:
         )
 
 
-def opa_put(path: str, value: dict) -> None:
-    request = urllib.request.Request(
-        OPA_URL + "/v1/data/dam/" + path,
-        method="PUT",
-        data=json.dumps(value).encode(),
-        headers={"content-type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=5):
-        pass
-
-
 # The code that renders each decision's reason: a change to it re-onboards every agent.
 RENDER_CODE = (Path(__file__).resolve().parent / "onboard_dam_agent.py").read_text()
 
@@ -186,22 +181,22 @@ def state_entry(agent: dict, status: str, fp: str, connections: dict | None = No
 
 
 class DamError(Exception):
-    """DAM answered a call with a non-2xx status."""
+    """DAM, or the data check, answered a call with a non-2xx status."""
 
     def __init__(self, method: str, path: str, status: int, error: str = "", message: str = "") -> None:
         super().__init__(f"{method} {path}: {status} {error} {message}".strip())
         self.status, self.error, self.message = status, error, message
 
 
-class DamApi:
-    """DAM's internal Sentry API: an agent's MCP Connections and their tool rules."""
+class JsonApi:
+    """A JSON API with a bearer token; a non-2xx answer raises ``DamError``."""
 
     def __init__(self, base_url: str, token: str) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
 
     def __repr__(self) -> str:
-        return f"DamApi({self.base_url!r})"
+        return f"{type(self).__name__}({self.base_url!r})"
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
         request = urllib.request.Request(
@@ -222,6 +217,10 @@ class DamApi:
             answer = answer if isinstance(answer, dict) else {}
             raise DamError(method, path, err.code, str(answer.get("error") or ""),
                            str(answer.get("message") or "")[:300]) from None
+
+
+class DamApi(JsonApi):
+    """DAM's internal Sentry API: an agent's MCP Connections and their tool rules."""
 
     def connections(self, agent_id: str) -> list[dict]:
         """The agent's MCP Connections, each with its host, the tools DAM read from the server
@@ -244,6 +243,24 @@ class DamApi:
         """Replace DAM's company rules with the access-control rules of one policy version: {version, written}.
         DAM answers 409 (stale-version) when the policy is no longer at that version."""
         return self._call("PUT", "/internal/sentry/company-rules", {"version": version, "rules": rules})
+
+
+class DataCheckApi(JsonApi):
+    """Sentry's data check: the company security policy's data rules it holds."""
+
+    def data_rules(self) -> dict | None:
+        """{version, rules} as the data check holds them, or None when it holds none yet."""
+        try:
+            return self._call("GET", "/v1/data-rules")
+        except DamError as err:
+            if err.status == 404:
+                return None
+            raise
+
+    def put_data_rules(self, version: int, rules: list[dict]) -> dict:
+        """Replace the data rules with those of one policy version: {version, rules}. 409 when the
+        data check holds a newer version."""
+        return self._call("PUT", "/v1/data-rules", {"version": version, "rules": rules})
 
 
 def held_catalogue(tools: dict, connection: dict) -> dict:
@@ -283,7 +300,7 @@ def tool_rules(decided: dict) -> list[dict]:
 def dam_company_rules(found: company_policy.Split, names: dict[str, str]) -> list[dict]:
     """The split's access-control rules (its role rules) as DAM's company rules: each sentence, the
     operations it covers on ``MCP_HOST`` ({host, tool, operation}, operation None for the whole tool),
-    the agents it covers by id, and its roles. Data rules never go to DAM: they stay dg's."""
+    the agents it covers by id, and its roles. Data rules never go to DAM: they go to the data check."""
     prefix = f"{CONNECTION}."
     out = []
     for rule in found.role_rules:
@@ -320,19 +337,44 @@ def write_company_rules(dam: DamApi, policy: dict, rules: list[dict]) -> bool:
     return True
 
 
+def data_rules(found: company_policy.Split) -> list[dict]:
+    """The split's data rules as the data check takes them: each sentence and the dg catalogue
+    rules it maps onto."""
+    return [{"text": r.text, "dg_rules": sorted(set(r.dg_rules))} for r in found.data_rules]
+
+
+def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict]) -> bool:
+    """Write the version's data rules to the data check unless it holds them already, as after its
+    restart. Returns whether it holds them afterwards; a newer version it holds is left alone."""
+    held = data_check.data_rules()
+    if held is not None and held.get("version") == version and sorted(
+            json.dumps(r, sort_keys=True) for r in held.get("rules") or []) == sorted(
+            json.dumps(r, sort_keys=True) for r in rules):
+        return True
+    try:
+        data_check.put_data_rules(version, rules)
+    except DamError as err:
+        if err.status == 409:
+            log("data-rules-stale", version=version)
+            return False
+        raise
+    log("data-rules-written", version=version, rules=len(rules),
+        reason="missing" if held is None else "split" if held.get("version") != version else "changed")
+    return True
+
+
 def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, tools: dict, enforcing: dict,
-                 dam: DamApi) -> dict:
+                 dam: DamApi, data_check: DataCheckApi) -> dict:
     """Keep the company rules current. A new policy version is split once (one LLM pass). Its
-    access-control rules are written to DAM, which decides every call from them, and written again,
-    with no LLM, whenever DAM does not hold them. Its data rules go to OPA's ``data.dam.company`` for
-    dg, as before, with the holders of the role rules' roles read from Keycloak on every loop. While a
-    version is being split, or when it could not be, ``data.dam.company`` says so (``status`` pending or
-    failed) and DAM keeps the earlier version's rules: a rule is never assumed applied."""
+    access-control rules are written to DAM, which decides every call from them, and its data rules
+    to the data check, which DAM's gate asks about each call's data; each is written again, with no
+    LLM, whenever its holder does not hold it. While a version is being split, or when it could not
+    be, DAM and the data check keep the earlier version's rules; a data check that holds none refuses
+    every call it is asked about."""
     policy = dam.company_policy()
     names = {a["name"]: i for i, a in enforcing.items()}
     material = hashlib.sha256(json.dumps([policy["text"], sorted(names), RENDER_COMPANY]).encode()).hexdigest()[:16]
     if state.get("material") != material:
-        opa_put("company", {"version": policy["version"], "status": "pending"})
         log("company-policy-splitting", version=policy["version"], chars=len(policy["text"]))
         ops = {f"{CONNECTION}.{n}": m["description"] for n, m in operations(tools).items()}
         agents = {a["name"]: a["description"] for a in enforcing.values()}
@@ -341,7 +383,6 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, too
         try:
             found = company_policy.split(policy["text"], ops, agents, roles, catalog)
         except Exception as err:  # noqa: BLE001 - a failed split keeps every covered call denied
-            opa_put("company", {"version": policy["version"], "status": "failed", "error": type(err).__name__})
             log("company-policy-failed", version=policy["version"], error=type(err).__name__, detail=str(err)[:300])
             return state
         found = company_policy.checked(found, ops, agents, roles, {r["id"] for r in catalog})
@@ -354,13 +395,11 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, too
         kube.save_company(state)
     found = company_policy.Split.model_validate(state["split"])
     write_company_rules(dam, policy, dam_company_rules(found, names))
-    roles = sorted({r for rule in found.role_rules for r in rule.roles})
-    rendered = company_policy.render(found, state["version"], keycloak.holders(roles), names)
-    opa_put("company", {**rendered, "status": "applied"})
+    write_data_rules(data_check, state["version"], data_rules(found))
     return state
 
 
-# The code that splits and renders the company policy: a change to it splits the policy again.
+# The code that splits the company policy: a change to it splits the policy again.
 RENDER_COMPANY = (Path(__file__).resolve().parent / "company_policy.py").read_text()
 
 
@@ -491,6 +530,7 @@ def main() -> None:
     logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
     kube = Kube()
     dam = DamApi(DAM_API_URL, SENTRY_SERVICE_TOKEN)
+    data_check = DataCheckApi(DATA_CHECK_URL, DATA_RULES_TOKEN)
     agents: dict[str, dict] = kube.load_data()
     company: dict = kube.load_company()
     keycloak = company_policy.Keycloak()
@@ -500,12 +540,9 @@ def main() -> None:
             catalogue = TOOLS_FILE.read_text()
             policy = POLICY_FILE.read_text()
             enforcing = step(kube, dam, agents, catalogue, policy)
-            # Every Sentry agent's name, so the dg bridge can apply per-agent config by name.
-            opa_put("names", {i: a["name"] for i, a in enforcing.items()})
             try:
-                company = company_step(kube, keycloak, company, json.loads(catalogue), enforcing, dam)
-            except Exception as err:  # noqa: BLE001 - DAM or Keycloak unreachable: no rule is applied
-                opa_put("company", {"version": company.get("version", -1), "status": "unavailable"})
+                company = company_step(kube, keycloak, company, json.loads(catalogue), enforcing, dam, data_check)
+            except Exception as err:  # noqa: BLE001 - DAM, Keycloak or the data check unreachable: retried next loop
                 log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
         except Exception as err:  # noqa: BLE001 - keep watching; the next loop retries
             log("loop-error", error=type(err).__name__, detail=str(err)[:300])

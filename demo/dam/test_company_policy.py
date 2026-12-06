@@ -58,18 +58,6 @@ def test_a_rule_naming_what_does_not_exist_is_not_enforced_in_part():
     assert out.unmatched == ["Only admins delete.", "Bots never merge.", "Secrets stay inside."]
 
 
-def test_render_joins_in_the_holders_and_names_agents_by_id():
-    found = company_policy.Split(
-        role_rules=[company_policy.RoleRule(text="The QA sign-off agent is used by testers only.", agents=["qa-signoff"], roles=["tester"])],
-        data_rules=[company_policy.DataRule(text="Personal data stays inside.", dg_rules=["DG-004", "DG-001"])],
-    )
-    doc = company_policy.render(found, 4, {"tester": ["bob"]}, {"qa-signoff": "agent-q", "issue-workbench": "agent-w"})
-    assert doc["version"] == 4
-    assert doc["role_rules"] == [{"id": "R1", "text": "The QA sign-off agent is used by testers only.",
-                                  "operations": [], "agents": ["agent-q"], "roles": ["tester"], "holders": ["bob"]}]
-    assert doc["dg_rules"] == ["DG-001", "DG-004"]
-
-
 def test_an_empty_policy_is_no_rules_without_an_llm_call():
     assert company_policy.split("  ", OPS, AGENTS, ROLES, []) == company_policy.Split()
 
