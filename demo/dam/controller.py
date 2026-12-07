@@ -1,19 +1,23 @@
 """Automatic aiac onboarding for DAM agents (Sentry's aiac component).
 
 Watches DAM's Agent resources. Every agent with Sentry on (``spec.sentry: true``
-on its CR) gets a decision per MCP tool, per operation for a tool such as
-``issue_write`` (``close``, ``assign``, ...), from aiac's Policy Rules Builder,
-derived from the agent's own description and the organisation policy
+on its CR) gets a decision per MCP tool, per operation for a tool DAM decides per
+operation (``issue_write``: ``close``, ``assign``, ...), from aiac's Policy Rules
+Builder, derived from the agent's own description and the organisation policy
 (``AIAC_POLICY_FILE``). The onboarder reads the agent's MCP Connections from
-DAM's internal Sentry API and, for each Connection to ``MCP_HOST``, writes the
-decisions back to DAM as that Connection's tool rules: ``allow`` or ``block``,
+DAM's internal Sentry API, each with its name, its host, the tools DAM read from
+the server (with their descriptions and read-only flags) and the operations DAM
+names for them. For every Connection, on any host, it writes the decisions back
+to DAM as that Connection's tool rules: ``allow`` or ``block``,
 each with its reason, the description's own words quoted verbatim. DAM keeps
 the owner's rules and remembered answers and rewrites only the rules that come
 from the description, so the onboarder sends its full set every time. No Rego is
 generated, and DAM's own policy decides every call.
 
-An agent is onboarded again when its name, its description, its Connections,
-the tool catalogue, the policy or the code that renders its reasons changes. A
+A Connection whose tools DAM has not read yet is skipped until it has. An agent
+is onboarded again when its name, its description, its Connections, the tools
+and operations DAM lists for them, the policy or the code that renders its
+reasons changes, so a tool the server adds is decided at the next onboarding. A
 failed onboarding (no description, a PRB failure, or DAM refusing a call) is
 retried after ``RETRY_SECONDS``. An agent deleted or turned off is dropped from
 the state; DAM removes its rules with its grants. The decided set is kept in a
@@ -41,9 +45,7 @@ pod's ServiceAccount token, DAM with ``SENTRY_SERVICE_TOKEN``, the data check wi
 Environment:
   AGENT_NAMESPACE (platform-agents), DATA_NAMESPACE (sentry-dam),
   DATA_CONFIGMAP (mcp-policy-data), DATA_CHECK_URL (http://127.0.0.1:9191), DATA_RULES_TOKEN,
-  POLL_SECONDS (5), RETRY_SECONDS (60), TOOLS_FILE, CONNECTION (github-mcp, the
-  company policy's operation prefix), MCP_HOST (api.githubcopilot.com),
-  AIAC_POLICY_FILE, LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, DAM_API_URL,
+  POLL_SECONDS (5), RETRY_SECONDS (60), AIAC_POLICY_FILE, LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, DAM_API_URL,
   SENTRY_SERVICE_TOKEN, DG_RULES_FILE, KEYCLOAK_URL,
   KEYCLOAK_REALM, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET.
 """
@@ -65,7 +67,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import company_policy  # noqa: E402
-from onboard_dam_agent import decide, load_agent_cr, operations  # noqa: E402
+from onboard_dam_agent import decide, load_agent_cr, scopes_of  # noqa: E402
 
 LOG = logging.getLogger("aiac-dam-onboarder")
 
@@ -78,10 +80,6 @@ DATA_CHECK_URL = os.environ.get("DATA_CHECK_URL", "http://127.0.0.1:9191").rstri
 DATA_RULES_TOKEN = os.environ.get("DATA_RULES_TOKEN", "")
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "5"))
 RETRY_SECONDS = float(os.environ.get("RETRY_SECONDS", "60"))
-TOOLS_FILE = Path(os.environ.get("TOOLS_FILE", Path(__file__).resolve().parent / "github-mcp-tools.json"))
-# The company policy names operations ``<CONNECTION>.<tool>``; the Connections themselves come from DAM.
-CONNECTION = os.environ.get("CONNECTION", "github-mcp")
-MCP_HOST = os.environ.get("MCP_HOST", "api.githubcopilot.com")
 POLICY_FILE = Path(os.environ.get("AIAC_POLICY_FILE", Path(__file__).resolve().parent / "policy.md"))
 # DAM's internal Sentry API: tool rules and the company security policy.
 DAM_API_URL = os.environ.get("DAM_API_URL", "").rstrip("/")
@@ -161,12 +159,15 @@ class Kube:
 RENDER_CODE = (Path(__file__).resolve().parent / "onboard_dam_agent.py").read_text()
 
 
-def fingerprint(agent: dict, catalogue: str, policy: str, connections: list[dict]) -> str:
-    """What the decision depends on: the agent, its Connections to ``MCP_HOST`` and the tools
-    DAM lists for them, the catalogue, the policy and the code that renders the reasons."""
-    held = sorted([c["connection"], c.get("name"), sorted(t["name"] for t in c["tools"]) if c.get("tools") is not None
-                   else None, c.get("operations") or {}] for c in connections)
-    material = json.dumps([agent["name"], agent["description"], catalogue, policy, MCP_HOST, held, RENDER_CODE])
+def fingerprint(agent: dict, policy: str, connections: list[dict]) -> str:
+    """What the decision depends on: the agent, its Connections (name and host) with the tools DAM
+    lists for them (name, description, read-only flag) and their operations, the policy and the code
+    that renders the reasons."""
+    held = sorted([c["connection"], c.get("name"), c.get("host"),
+                   None if c.get("tools") is None else sorted(
+                       [t["name"], t.get("description") or "", bool(t.get("readOnly"))] for t in c["tools"]),
+                   {k: sorted(v) for k, v in (c.get("operations") or {}).items()}] for c in connections)
+    material = json.dumps([agent["name"], agent["description"], policy, held, RENDER_CODE])
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
@@ -263,29 +264,6 @@ class DataCheckApi(JsonApi):
         return self._call("PUT", "/v1/data-rules", {"version": version, "rules": rules})
 
 
-def held_catalogue(tools: dict, connection: dict) -> dict:
-    """The catalogue restricted to what the Connection holds: the tools DAM lists (all of them
-    while DAM has not read the server's tool list), and, for a tool DAM decides per operation, the
-    operations DAM names."""
-    listed = connection.get("tools")
-    names = None if listed is None else {t["name"] for t in listed}
-    dam_ops = connection.get("operations") or {}
-    out: dict = {}
-    # A tool the server lists that the catalogue does not know (one the server added since) is
-    # decided from its name and its read-only flag.
-    for t in listed or []:
-        if t["name"] not in tools:
-            out[t["name"]] = {"description": "", "readOnlyHint": bool(t.get("readOnly"))}
-    for name, meta in tools.items():
-        if names is not None and name not in names:
-            continue
-        ops = meta.get("operations")
-        if ops and dam_ops.get(name):
-            meta = {**meta, "operations": {op: d for op, d in ops.items() if op in dam_ops[name]} or ops}
-        out[name] = meta
-    return out
-
-
 def tool_rules(decided: dict) -> list[dict]:
     """The decisions as DAM's tool rules: an allow for each tool or operation the description
     grants, and a block only where the description itself limits it ("It never closes issues.").
@@ -306,17 +284,36 @@ def tool_rules(decided: dict) -> list[dict]:
     return rules
 
 
-def dam_company_rules(found: company_policy.Split, names: dict[str, str]) -> list[dict]:
+def company_operations(connections: list[dict]) -> tuple[dict[str, str], dict[str, list[dict]]]:
+    """The operations the company policy is split against, from the Connections the agents with
+    Sentry on hold, as DAM lists them: ``<connection name>.<tool>`` (``.<operation>`` for a tool DAM
+    decides per operation) with its description; and, for each name, the {host, tool, operation} it
+    is on each host a Connection of that name reaches. A Connection whose tools DAM has not read yet
+    adds none."""
+    ops: dict[str, str] = {}
+    where: dict[str, list[dict]] = {}
+    for conn in sorted(connections, key=lambda c: (c.get("name") or "", c.get("host") or "", c["connection"])):
+        if conn.get("tools") is None or not conn.get("name"):
+            continue
+        for scope, meta in sorted(scopes_of(conn).items()):
+            name = f"{conn['name']}.{scope}"
+            ops.setdefault(name, meta["description"])
+            tool, _, operation = scope.partition(".")
+            target = {"host": conn.get("host"), "tool": tool, "operation": operation or None}
+            if target not in where.setdefault(name, []):
+                where[name].append(target)
+    return ops, where
+
+
+def dam_company_rules(found: company_policy.Split, names: dict[str, str],
+                      where: dict[str, list[dict]]) -> list[dict]:
     """The split's access-control rules (its role rules) as DAM's company rules: each sentence, the
-    operations it covers on ``MCP_HOST`` ({host, tool, operation}, operation None for the whole tool),
-    the agents it covers by id, and its roles. Data rules never go to DAM: they go to the data check."""
-    prefix = f"{CONNECTION}."
+    operations it covers ({host, tool, operation} on each Connection's own host, operation None for
+    the whole tool), the agents it covers by id, and its roles. Data rules never go to DAM: they go
+    to the data check."""
     out = []
     for rule in found.role_rules:
-        operations = []
-        for name in sorted(rule.operations):
-            tool, _, operation = name.removeprefix(prefix).partition(".")
-            operations.append({"host": MCP_HOST, "tool": tool, "operation": operation or None})
+        operations = [target for name in sorted(rule.operations) for target in where.get(name, [])]
         out.append({"text": rule.text, "operations": operations,
                     "agents": sorted(names[a] for a in rule.agents if a in names), "roles": sorted(rule.roles)})
     return out
@@ -375,20 +372,22 @@ def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict]) 
     return True
 
 
-def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, tools: dict, enforcing: dict,
-                 dam: DamApi, data_check: DataCheckApi) -> dict:
+def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, connections: list[dict],
+                 enforcing: dict, dam: DamApi, data_check: DataCheckApi) -> dict:
     """Keep the company rules current. A new policy version is split once (one LLM pass). Its
     access-control rules are written to DAM, which decides every call from them, and its data rules
     to the data check, which DAM's gate asks about each call's data; each is written again, with no
     LLM, whenever its holder does not hold it. While a version is being split, or when it could not
     be, DAM and the data check keep the earlier version's rules; a data check that holds none refuses
-    every call it is asked about."""
+    every call it is asked about. The operations are those of the Connections the agents with
+    Sentry on hold (``connections``, as DAM lists them); a change to them splits the policy again."""
     policy = dam.company_policy()
     names = {a["name"]: i for i, a in enforcing.items()}
-    material = hashlib.sha256(json.dumps([policy["text"], sorted(names), RENDER_COMPANY]).encode()).hexdigest()[:16]
+    ops, where = company_operations(connections)
+    material = hashlib.sha256(json.dumps([policy["text"], sorted(names), sorted(ops.items()),
+                                          RENDER_COMPANY]).encode()).hexdigest()[:16]
     if state.get("material") != material:
         log("company-policy-splitting", version=policy["version"], chars=len(policy["text"]))
-        ops = {f"{CONNECTION}.{n}": m["description"] for n, m in operations(tools).items()}
         agents = {a["name"]: a["description"] for a in enforcing.values()}
         roles = keycloak.roles()
         catalog = company_policy.dg_catalog(DG_RULES_FILE)
@@ -406,7 +405,7 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, too
         state = {**state, "version": policy["version"]}  # the same text saved again: the split holds
         kube.save_company(state)
     found = company_policy.Split.model_validate(state["split"])
-    write_company_rules(dam, policy, dam_company_rules(found, names))
+    write_company_rules(dam, policy, dam_company_rules(found, names, where))
     write_data_rules(data_check, state["version"], data_rules(found))
     return state
 
@@ -420,22 +419,26 @@ def sentry_agents(live: dict) -> dict:
     return {i: load_agent_cr(cr) for i, cr in live.items() if cr.get("spec", {}).get("sentry") is True}
 
 
-def onboard(dam: DamApi, agent: dict, connections: list[dict], tools: dict, decide_fn=decide) -> dict:
-    """Decide each Connection to ``MCP_HOST`` and write its tool rules to DAM. Returns each
-    Connection's decided state; raises when the PRB or DAM fails."""
+def onboard(dam: DamApi, agent: dict, connections: list[dict], decide_fn=decide) -> dict:
+    """Decide each of the agent's MCP Connections, whatever its host, from the tools and operations
+    DAM lists for it, and write its tool rules to DAM. A Connection whose tools DAM has not read yet
+    is skipped until it has. Returns each decided Connection's state; raises when the PRB or DAM
+    fails."""
     out = {}
     for conn in sorted(connections, key=lambda c: c["connection"]):
-        if conn.get("host") != MCP_HOST:
+        name = conn.get("name") or conn["connection"]
+        if conn.get("tools") is None:
+            log("tools-not-read", agent=agent["id"], connection=conn["connection"], name=name,
+                host=conn.get("host"))
             continue
-        name = conn.get("name") or CONNECTION
-        decided = decide_fn(agent, held_catalogue(tools, conn), name, MCP_HOST)
+        decided = decide_fn(agent, {**conn, "name": name})
         rules = tool_rules(decided)
         answer = dam.put_rules(agent["id"], conn["connection"], rules)
         log("rules-written", agent=agent["id"], connection=conn["connection"], rules=len(rules),
             written=answer.get("written"), unchanged=answer.get("unchanged"), removed=answer.get("removed"),
             skipped=answer.get("skipped") or [])
         out[conn["connection"]] = {
-            "name": name, "host": MCP_HOST, "generated_at": decided["generated_at"],
+            "name": name, "host": conn.get("host"), "generated_at": decided["generated_at"],
             "tools": {n: {"effect": t["effect"], "basis": t["basis"], "reason": t["reason"],
                           "limited": t.get("limited", True)}
                       for n, t in decided["tools"].items()},
@@ -444,10 +447,10 @@ def onboard(dam: DamApi, agent: dict, connections: list[dict], tools: dict, deci
 
 
 def held_description_rules(connections: list[dict]) -> dict[str, list]:
-    """The rules from the description DAM holds on each Connection to ``MCP_HOST``, order-free."""
+    """The rules from the description DAM holds on each of the agent's Connections, order-free."""
     return {c["connection"]: sorted([r["tool"], r.get("operation") or "", r["mode"], r.get("reason") or ""]
                                     for r in c.get("rules") or [] if r.get("origin") == "description")
-            for c in connections if c.get("host") == MCP_HOST}
+            for c in connections}
 
 
 def held_now(dam: DamApi, agent_id: str) -> dict[str, list] | None:
@@ -483,14 +486,17 @@ def rewrite_if_missing(dam: DamApi, kube: Kube, agents: dict, agent_id: str, con
     kube.save_data(agents)
 
 
-def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, decide_fn=decide) -> dict:
+def step(kube: Kube, dam: DamApi, agents: dict, policy: str, decide_fn=decide, seen: dict | None = None) -> dict:
     """One loop of the onboarding: drop the agents deleted or turned off, and onboard each agent
     with Sentry on whose fingerprint changed (or whose failed onboarding is due for a retry).
-    ``agents`` is the state, updated in place. Returns the agents with Sentry on."""
-    tools = json.loads(catalogue)
+    ``agents`` is the state, updated in place. ``seen``, when given, keeps each agent's Connections
+    as DAM last listed them (for the company policy's operations). Returns the agents with Sentry on."""
+    seen = {} if seen is None else seen
     live = {cr["metadata"]["name"]: cr for cr in kube.agents()}
     enforcing = sentry_agents(live)
 
+    for gone in sorted(set(seen) - set(enforcing)):
+        seen.pop(gone)
     for gone in sorted(set(agents) - set(enforcing)):
         agents.pop(gone)
         log("dropped", agent=gone, reason="deleted" if gone not in live else "sentry off")
@@ -509,7 +515,8 @@ def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, dec
             agents[agent_id] = state_entry(agent, "failed", "", error=str(err)[:300])
             log("onboarding-failed", agent=agent_id, error=type(err).__name__, detail=str(err)[:300])
             continue
-        fp = fingerprint(agent, catalogue, policy, [c for c in connections if c.get("host") == MCP_HOST])
+        seen[agent_id] = connections
+        fp = fingerprint(agent, policy, connections)
         if known and known.get("fingerprint") == fp and known.get("status") == "decided":
             rewrite_if_missing(dam, kube, agents, agent_id, connections)
             continue
@@ -524,7 +531,7 @@ def step(kube: Kube, dam: DamApi, agents: dict, catalogue: str, policy: str, dec
         log("onboarding", agent=agent_id, name=agent["name"], reason="new" if not known else "changed")
         started = time.time()
         try:
-            decided = onboard(dam, agent, connections, tools, decide_fn)
+            decided = onboard(dam, agent, connections, decide_fn)
         except Exception as err:  # noqa: BLE001 - any PRB or DAM failure: retried later
             agents[agent_id] = state_entry(agent, "failed", fp, error=str(err)[:300])
             log("onboarding-failed", agent=agent_id, error=type(err).__name__, detail=str(err)[:300])
@@ -547,14 +554,15 @@ def main() -> None:
     agents: dict[str, dict] = kube.load_data()
     company: dict = kube.load_company()
     keycloak = company_policy.Keycloak()
+    seen: dict[str, list[dict]] = {}
     log("started", decided=sorted(agents), namespace=AGENT_NAMESPACE, company_version=company.get("version"))
     while True:
         try:
-            catalogue = TOOLS_FILE.read_text()
             policy = POLICY_FILE.read_text()
-            enforcing = step(kube, dam, agents, catalogue, policy)
+            enforcing = step(kube, dam, agents, policy, seen=seen)
             try:
-                company = company_step(kube, keycloak, company, json.loads(catalogue), enforcing, dam, data_check)
+                connections = [c for agent_id in sorted(seen) for c in seen[agent_id]]
+                company = company_step(kube, keycloak, company, connections, enforcing, dam, data_check)
             except Exception as err:  # noqa: BLE001 - DAM, Keycloak or the data check unreachable: retried next loop
                 log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
         except Exception as err:  # noqa: BLE001 - keep watching; the next loop retries

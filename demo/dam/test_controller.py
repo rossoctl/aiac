@@ -25,7 +25,6 @@ import controller  # noqa: E402
 from onboard_dam_agent import reason_for  # noqa: E402
 
 TOKEN = "test-service-token-7f3a"
-CATALOGUE = (HERE / "github-mcp-tools.json").read_text()
 POLICY = "Agents may do what their description says they do, and nothing else."
 WORKBENCH = ("Helps the team work on issues in the s-and-p-team demo repositories. It reads and summarizes issues, "
              "posts comments, and hands an issue back and forth between the developer and the tester with its "
@@ -46,7 +45,7 @@ def stub_prb(monkeypatch):
     calls = []
 
     def build_role_rules(role, scopes):
-        calls.append([s.name for s in scopes])
+        calls.append({s.name: s.description for s in scopes})
         out = []
         for scope in scopes:
             tool = scope.name.split(".", 1)[1]
@@ -169,17 +168,43 @@ def cr(agent_id: str, description: str = WORKBENCH, **spec) -> dict:
     return {"metadata": {"name": agent_id}, "spec": {"name": agent_id, "description": description, **spec}}
 
 
-def github(conn_id: str = "conn-1", host: str = "api.githubcopilot.com", tools: list[str] | None = None) -> dict:
+# The tools a server lists, as DAM read them: name -> (readOnly, description). A tool with no
+# description is listed without one, as from a server that gives none.
+SERVER_TOOLS = {
+    "issue_read": (True, "Get information about a specific issue in a GitHub repository."),
+    "issue_write": (False, "Create a new or update an existing issue in a GitHub repository."),
+    "add_issue_comment": (False, "Add a comment to a specific issue in a GitHub repository."),
+    "search_issues": (True, "Search for issues in GitHub repositories."),
+    "get_label": (True, "Get a specific label from a repository."),
+    "list_tags": (True, None),
+    "search_code": (True, "Search for code across GitHub repositories."),
+    "merge_pull_request": (False, "Merge a pull request in a GitHub repository."),
+    "delete_repository": (False, "Delete a GitHub repository."),
+}
+OPERATIONS = {"issue_write": ["close", "reopen", "assign", "label", "edit", "create"]}
+EVERY = object()
+
+
+def mcp_tool(name: str) -> dict:
+    read_only, description = SERVER_TOOLS.get(name, (name.endswith("_read"), f"What {name} does."))
+    return {"name": name, "readOnly": read_only, **({"description": description} if description else {})}
+
+
+def github(conn_id: str = "conn-1", host: str = "api.githubcopilot.com", tools=EVERY, name: str = "GitHub",
+           operations: dict | None = None) -> dict:
+    """One of DAM's MCP Connections as its internal Sentry API lists it; ``tools=None`` while DAM has
+    not read the server's tools."""
+    names = list(SERVER_TOOLS) if tools is EVERY else tools
     return {
-        "connection": conn_id, "name": "GitHub", "host": host,
-        "tools": None if tools is None else [{"name": t, "readOnly": t.endswith("_read")} for t in tools],
-        "operations": {"issue_write": ["close", "reopen", "assign", "label", "edit", "create"]},
+        "connection": conn_id, "name": name, "host": host,
+        "tools": None if names is None else [mcp_tool(t) for t in names],
+        "operations": json.loads(json.dumps(OPERATIONS if operations is None else operations)),
         "rules": [],
     }
 
 
-def run(dam: FakeDam, kube: FakeKube, state: dict, token: str = TOKEN) -> dict:
-    return controller.step(kube, controller.DamApi(dam.url, token), state, CATALOGUE, POLICY)
+def run(dam: FakeDam, kube: FakeKube, state: dict, token: str = TOKEN, seen: dict | None = None) -> dict:
+    return controller.step(kube, controller.DamApi(dam.url, token), state, POLICY, seen=seen)
 
 
 def description_sentences() -> set[str]:
@@ -234,31 +259,117 @@ def test_a_new_connection_onboards_again(dam):
     assert [p["path"].split("/")[-2] for p in dam.puts()] == ["conn-1", "conn-1", "conn-2"]
 
 
-def test_only_the_mcp_host_and_the_tools_dam_lists_are_written(dam):
-    dam.connections["agent-w"] = [github("conn-gh", tools=["issue_read", "issue_write"]),
-                                  github("conn-other", host="mcp.example.com", tools=["issue_read"])]
-    run(dam, FakeKube([cr("agent-w", sentry=True)]), {})
-    (put,) = dam.puts()
-    assert put["path"].endswith("/connections/conn-gh/tool-rules")
-    assert {r["tool"] for r in put["body"]["rules"]} == {"issue_read", "issue_write"}
-
-
-def test_while_dam_has_not_read_the_tools_the_whole_catalogue_is_decided(dam):
-    dam.connections["agent-w"] = [github(tools=None)]
+def test_every_connection_on_every_host_gets_rules_from_the_description(dam, stub_prb):
+    """#11: two Connections on different hosts are each decided, under their own names, and each
+    gets the rules the description grants or limits."""
+    dam.connections["agent-w"] = [
+        github("conn-gh", tools=["issue_read", "issue_write"]),
+        github("conn-tr", host="mcp.tracker.example", name="Tracker", tools=["issue_read", "add_issue_comment"],
+               operations={}),
+    ]
     state: dict = {}
     run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
-    (put,) = dam.puts()
-    decided = state["agent-w"]["connections"]["conn-1"]["tools"]
-    assert {n.partition(".")[0] for n in decided} == set(json.loads(CATALOGUE))
-    # Only what the description grants or limits is written; the rest follows the owner's default.
-    assert {r["tool"] for r in put["body"]["rules"]} < set(json.loads(CATALOGUE))
+    puts = {p["path"].split("/")[-2]: {(r["tool"], r["operation"]): r["mode"] for r in p["body"]["rules"]}
+            for p in dam.puts()}
+    assert puts == {
+        "conn-gh": {("issue_read", None): "allow", ("issue_write", "label"): "allow",
+                    ("issue_write", "close"): "block"},
+        "conn-tr": {("issue_read", None): "allow", ("add_issue_comment", None): "allow"},
+    }
+    scopes = [sorted(c) for c in stub_prb]
+    assert ["GitHub.issue_read", "GitHub.issue_write.assign"] <= scopes[0][:2]
+    assert scopes[1] == ["Tracker.add_issue_comment", "Tracker.issue_read"]
+    decided = state["agent-w"]["connections"]
+    assert {c: (d["name"], d["host"]) for c, d in decided.items()} == {
+        "conn-gh": ("GitHub", "api.githubcopilot.com"), "conn-tr": ("Tracker", "mcp.tracker.example")}
+    assert set(state["agent-w"]["held"]) == {"conn-gh", "conn-tr"}
 
 
-def test_a_tool_the_server_added_is_decided_too(dam):
-    dam.connections["agent-w"] = [github(tools=["issue_read", "ui_get"])]
+def test_no_host_connection_or_tool_catalogue_is_set_in_code():
+    """#11, #12, #13: no host, Connection name, operation list or tool file in aiac's adapter."""
+    assert not (HERE / "github-mcp-tools.json").exists()
+    for source in ("controller.py", "onboard_dam_agent.py"):
+        code = (HERE / source).read_text()
+        for name in ("api.githubcopilot.com", "github-mcp", "MCP_HOST", "CONNECTION", "TOOLS_FILE",
+                     "github-mcp-tools.json"):
+            assert name not in code, f"{source} names {name}"
+        # ("create" is among speaking_of's generic words, a heuristic, not an operation list.)
+        for op in ("close", "reopen", "assign", "label", "edit"):
+            assert f'"{op}"' not in code, f"{source} lists the operation {op}"
+        assert '"issue_write"' not in code
+    for attr in ("MCP_HOST", "CONNECTION", "TOOLS_FILE"):
+        assert not hasattr(controller, attr)
+
+
+def test_the_operations_decided_are_exactly_those_dam_names(dam, stub_prb):
+    """#12: aiac decides each operation DAM names for a tool, and no other, as ``<tool>.<operation>``,
+    with a short generic description unless DAM gives one."""
+    dam.connections["agent-w"] = [github(tools=["issue_write", "issue_read"],
+                                         operations={"issue_write": ["close", "lock"]})]
     state: dict = {}
     run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
+    (scopes,) = stub_prb
+    assert scopes == {"GitHub.issue_read": SERVER_TOOLS["issue_read"][1],
+                      "GitHub.issue_write.close": "close through issue_write",
+                      "GitHub.issue_write.lock": "lock through issue_write"}
+    assert set(state["agent-w"]["connections"]["conn-1"]["tools"]) == {"issue_read", "issue_write.close",
+                                                                      "issue_write.lock"}
+    (put,) = dam.puts()
+    assert {(r["tool"], r["operation"]) for r in put["body"]["rules"]} == {("issue_read", None),
+                                                                          ("issue_write", "close")}
+
+    # DAM names a new operation: the agent is decided again, with it.
+    dam.connections["agent-w"][0]["operations"]["issue_write"].append("label")
+    run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
+    assert "GitHub.issue_write.label" in stub_prb[-1]
+
+
+def test_a_description_dam_gives_for_an_operation_is_used():
+    from onboard_dam_agent import scopes_of
+
+    conn = github(tools=["issue_write"], operations={"issue_write": {"close": "Close an issue.", "lock": ""}})
+    assert {n: m["description"] for n, m in scopes_of(conn).items()} == {
+        "issue_write.close": "Close an issue.", "issue_write.lock": "lock through issue_write"}
+
+
+def test_while_dam_has_not_read_the_tools_the_connection_is_skipped(dam, caplog, stub_prb):
+    """#13: ``tools: null`` is skipped, and logged, until DAM has read the server's tools."""
+    caplog.set_level(logging.INFO, logger="aiac-dam-onboarder")
+    dam.connections["agent-w"] = [github("conn-1", tools=None), github("conn-2", host="mcp.tracker.example",
+                                                                       name="Tracker", tools=["issue_read"])]
+    kube, state = FakeKube([cr("agent-w", sentry=True)]), {}
+    run(dam, kube, state)
+    assert [p["path"].split("/")[-2] for p in dam.puts()] == ["conn-2"]
+    assert set(state["agent-w"]["connections"]) == {"conn-2"}
+    assert "tools-not-read" in caplog.text and "conn-1" in caplog.text
+    assert all(not any(n.startswith("GitHub.") for n in c) for c in stub_prb)
+
+    dam.connections["agent-w"][0]["tools"] = [mcp_tool("issue_read")]  # DAM read them
+    run(dam, kube, state)
+    assert [p["path"].split("/")[-2] for p in dam.puts()][-2:] == ["conn-1", "conn-2"]
+    assert set(state["agent-w"]["connections"]) == {"conn-1", "conn-2"}
+
+
+def test_a_tool_the_server_added_is_decided_at_the_next_onboarding(dam, stub_prb):
+    """#13: a tool the server adds is decided from its own description; a tool without one gets an
+    empty description."""
+    dam.connections["agent-w"] = [github(tools=["issue_read", "list_tags"])]
+    kube, state = FakeKube([cr("agent-w", sentry=True)]), {}
+    run(dam, kube, state)
+    assert stub_prb[-1]["GitHub.list_tags"] == ""
+    assert stub_prb[-1]["GitHub.issue_read"] == SERVER_TOOLS["issue_read"][1]
+
+    dam.connections["agent-w"][0]["tools"].append(
+        {"name": "ui_get", "readOnly": True, "description": "Get the state of a GitHub UI view."})
+    run(dam, kube, state)
+    assert len(stub_prb) == 2
+    assert stub_prb[-1]["GitHub.ui_get"] == "Get the state of a GitHub UI view."
     assert "ui_get" in state["agent-w"]["connections"]["conn-1"]["tools"]
+
+    # A tool's description changing on the server decides it again too.
+    dam.connections["agent-w"][0]["tools"][-1]["description"] = "Get a GitHub UI view."
+    run(dam, kube, state)
+    assert len(stub_prb) == 3
 
 
 def test_a_limit_never_blocks_a_tool_that_only_reads(dam):
@@ -498,12 +609,15 @@ def company(monkeypatch, dam, data_check):
 
     splits: list[str] = []
 
+    seen_ops: list[dict] = []
+
     def split(text, operations, agents, roles, catalog):
         splits.append(text)
+        seen_ops.append(operations)
         return company_policy.Split(
             role_rules=[
                 company_policy.RoleRule(text="Only testers close an issue.",
-                                        operations=["github-mcp.issue_write.close"], roles=["tester"]),
+                                        operations=["GitHub.issue_write.close"], roles=["tester"]),
                 company_policy.RoleRule(text="The QA sign-off agent is used by testers only.",
                                         agents=["qa-signoff"], roles=["tester"]),
             ],
@@ -515,15 +629,16 @@ def company(monkeypatch, dam, data_check):
     monkeypatch.setattr(company_policy, "dg_catalog", lambda path: [{"id": "DG-001"}])
     kube = CompanyKube()
     enforcing = {"agent-q": {"name": "qa-signoff", "description": "Final QA review."}}
+    connections = [github()]
     state: dict = {}
 
     def step() -> None:
         nonlocal state
-        state = controller.company_step(kube, FakeKeycloak(), state, json.loads(CATALOGUE), enforcing,
+        state = controller.company_step(kube, FakeKeycloak(), state, connections, enforcing,
                                         controller.DamApi(dam.url, TOKEN),
                                         controller.DataCheckApi(data_check.url, DATA_RULES_TOKEN))
 
-    return {"splits": splits, "kube": kube, "step": step}
+    return {"splits": splits, "kube": kube, "step": step, "connections": connections, "operations": seen_ops}
 
 
 def company_puts(dam: FakeDam) -> list[dict]:
@@ -627,3 +742,58 @@ def test_a_stale_version_is_left_to_the_next_loop(dam, company, monkeypatch):
     monkeypatch.setattr(controller.DamApi, "company_policy", real)
     company["step"]()
     assert dam.policy["rulesVersion"] == 2
+
+
+def test_the_company_policy_is_split_against_each_connections_tools_and_operations(dam, company):
+    """The company step takes its operations from the Connections as DAM lists them, per Connection,
+    and puts each operation on its own Connection's host."""
+    company["connections"][:] = [
+        github("conn-gh", tools=["issue_read", "issue_write"]),
+        github("conn-tr", host="mcp.tracker.example", name="Tracker", tools=["issue_read"], operations={}),
+        github("conn-new", host="mcp.new.example", name="New", tools=None),
+    ]
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    (ops,) = company["operations"]
+    assert ops == {
+        "GitHub.issue_read": SERVER_TOOLS["issue_read"][1],
+        **{f"GitHub.issue_write.{op}": f"{op} through issue_write" for op in OPERATIONS["issue_write"]},
+        "Tracker.issue_read": SERVER_TOOLS["issue_read"][1],
+    }
+    (put,) = company_puts(dam)
+    assert put["body"]["rules"][0]["operations"] == [
+        {"host": "api.githubcopilot.com", "tool": "issue_write", "operation": "close"}]
+
+    # A tool the server added is a new operation: the policy is split again.
+    company["connections"][1]["tools"].append(mcp_tool("add_issue_comment"))
+    company["step"]()
+    assert len(company["splits"]) == 2 and "Tracker.add_issue_comment" in company["operations"][-1]
+
+
+def test_an_operation_on_connections_of_one_name_on_two_hosts_covers_both(company, dam, monkeypatch):
+    import company_policy
+
+    monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split(role_rules=[
+        company_policy.RoleRule(text="Only testers read issues.", operations=["GitHub.issue_read"],
+                                roles=["tester"])]))
+    company["connections"][:] = [github("conn-a", tools=["issue_read"]),
+                                 github("conn-b", host="ghe.example.com", tools=["issue_read"])]
+    dam.policy = {"text": "Only testers read issues.", "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    (put,) = company_puts(dam)
+    assert put["body"]["rules"][0]["operations"] == [
+        {"host": "api.githubcopilot.com", "tool": "issue_read", "operation": None},
+        {"host": "ghe.example.com", "tool": "issue_read", "operation": None}]
+
+
+def test_the_connections_dam_listed_are_kept_for_the_company_policy(dam):
+    dam.connections["agent-w"] = [github()]
+    dam.connections["agent-x"] = [github("conn-2", host="mcp.tracker.example", name="Tracker")]
+    seen: dict = {}
+    kube = FakeKube([cr("agent-w", sentry=True), cr("agent-x", sentry=True)])
+    run(dam, kube, {}, seen=seen)
+    assert {a: [c["connection"] for c in cs] for a, cs in seen.items()} == {"agent-w": ["conn-1"],
+                                                                            "agent-x": ["conn-2"]}
+    kube.crs = [cr("agent-w", sentry=True)]
+    run(dam, kube, {}, seen=seen)
+    assert set(seen) == {"agent-w"}
