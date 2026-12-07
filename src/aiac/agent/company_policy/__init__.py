@@ -14,12 +14,14 @@ given to unmatched, so no rule is enforced in part.
 
 The component knows no platform: the caller gives the policy text, the operations (name ->
 description), the agents (name -> description), the roles and dg's catalogue (id -> describing
-fields, ``load_dg_catalogue``), and maps the Split onto its own enforcement points.
+fields, read from dg's API by ``fetch_dg_catalogue``, which raises ``DgCatalogueUnavailable`` rather
+than return no catalogue: then the split does not run), and maps the Split onto its own enforcement
+points.
 """
 
-from .dg_catalogue import load_dg_catalogue
+from .dg_catalogue import DgCatalogueUnavailable, fetch_dg_catalogue
 from .models import DataRule, RoleRule, Split
 from .split import NOT_VERBATIM, checked, quoted, refused, split
 
-__all__ = ["NOT_VERBATIM", "DataRule", "RoleRule", "Split", "checked", "load_dg_catalogue", "quoted",
-           "refused", "split"]
+__all__ = ["NOT_VERBATIM", "DataRule", "DgCatalogueUnavailable", "RoleRule", "Split", "checked",
+           "fetch_dg_catalogue", "quoted", "refused", "split"]
