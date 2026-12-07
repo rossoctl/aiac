@@ -433,7 +433,8 @@ def company_step(kube: Kube, keycloak: Keycloak, state: dict, connections: list[
         state = {"material": material, "version": policy["version"], "split": found.model_dump()}
         kube.save_company(state)
         log("company-policy-split", version=policy["version"], role_rules=len(found.role_rules),
-            data_rules=len(found.data_rules), unmatched=found.unmatched)
+            data_rules=len(found.data_rules), unmatched=found.unmatched,
+            whole_sentence=[r.text for r in found.role_rules + found.data_rules if r.whole_sentence])
     if state.get("version") != policy["version"]:
         state = {**state, "version": policy["version"]}  # the same text saved again: the split holds
         kube.save_company(state)

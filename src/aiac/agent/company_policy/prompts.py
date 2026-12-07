@@ -18,7 +18,10 @@ Use only the operation names, agent names and role names given below, exactly as
 
 A data rule says which data may go where. Map it onto the data governance catalogue rules below that express it, by id. A data sentence no catalogue rule expresses is unmatched.
 
-Copy each sentence verbatim into the rule's text. Every sentence of the policy ends up in exactly one rule or in unmatched."""  # noqa: E501
+A rule's text is the exact clause of the policy that states that rule, copied character for character: a verbatim substring of the policy, as short as still makes sense on its own. Never paraphrase, reorder, fix or complete it.
+- When a sentence states two things joined by "and" or ";", each rule takes its own clause. "Only testers close an issue, and the QA sign-off agent is used by testers only." is two role rules: one with the text "Only testers close an issue", one with the text "the QA sign-off agent is used by testers only.".
+- A rule that needs the whole sentence to make sense keeps the whole sentence.
+Every part of the policy ends up in exactly one rule or, verbatim, in unmatched."""  # noqa: E501
 
 
 def build_split_messages(
