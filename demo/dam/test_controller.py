@@ -332,6 +332,19 @@ def test_a_description_dam_gives_for_an_operation_is_used():
         "issue_write.close": "Close an issue.", "issue_write.lock": "lock through issue_write"}
 
 
+def test_the_company_policy_decides_issue_write_per_operation():
+    ops, _ = controller.company_operations([github(tools=["issue_write", "add_issue_comment"])])
+    assert sorted(n for n in ops if n.startswith("GitHub.issue_write")) == [
+        f"GitHub.issue_write.{op}" for op in ("assign", "close", "create", "edit", "label", "reopen")]
+    assert "GitHub.issue_write" not in ops and "GitHub.add_issue_comment" in ops
+
+
+def test_a_change_to_aiacs_split_component_splits_the_policy_again():
+    from aiac.agent.company_policy.prompts import INSTRUCTIONS
+
+    assert INSTRUCTIONS in controller.RENDER_COMPANY
+
+
 def test_while_dam_has_not_read_the_tools_the_connection_is_skipped(dam, caplog, stub_prb):
     """#13: ``tools: null`` is skipped, and logged, until DAM has read the server's tools."""
     caplog.set_level(logging.INFO, logger="aiac-dam-onboarder")
@@ -605,7 +618,7 @@ STORY = ("Only testers close an issue, and the QA sign-off agent is used by test
 def company(monkeypatch, dam, data_check):
     """The company step with the split's LLM pass stubbed, against the fake DAM and the fake data
     check, with a dg catalogue of one rule."""
-    import company_policy
+    from aiac.agent import company_policy
 
     splits: list[str] = []
 
@@ -626,7 +639,7 @@ def company(monkeypatch, dam, data_check):
         )
 
     monkeypatch.setattr(company_policy, "split", split)
-    monkeypatch.setattr(company_policy, "dg_catalog", lambda path: [{"id": "DG-001"}])
+    monkeypatch.setattr(company_policy, "load_dg_catalogue", lambda path: {"DG-001": {}})
     kube = CompanyKube()
     enforcing = {"agent-q": {"name": "qa-signoff", "description": "Final QA review."}}
     connections = [github()]
@@ -686,7 +699,7 @@ def test_the_data_rules_are_written_again_when_the_data_check_lost_them(dam, com
 
 
 def test_a_policy_without_data_rules_writes_none_to_the_data_check(dam, company, data_check, monkeypatch):
-    import company_policy
+    from aiac.agent import company_policy
 
     monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split())
     dam.policy = {"text": "Be kind.", "version": 4, "rulesVersion": None, "rules": []}
@@ -696,7 +709,7 @@ def test_a_policy_without_data_rules_writes_none_to_the_data_check(dam, company,
 
 def test_before_any_policy_is_saved_dam_gets_nothing_and_the_data_check_no_rules(dam, company, data_check,
                                                                                 monkeypatch):
-    import company_policy
+    from aiac.agent import company_policy
 
     monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split())
     dam.policy = {"text": "", "version": 0, "rulesVersion": None, "rules": []}
@@ -771,7 +784,7 @@ def test_the_company_policy_is_split_against_each_connections_tools_and_operatio
 
 
 def test_an_operation_on_connections_of_one_name_on_two_hosts_covers_both(company, dam, monkeypatch):
-    import company_policy
+    from aiac.agent import company_policy
 
     monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split(role_rules=[
         company_policy.RoleRule(text="Only testers read issues.", operations=["GitHub.issue_read"],

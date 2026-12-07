@@ -25,7 +25,7 @@ ConfigMap, so a restart does not onboard again.
 
 It also keeps the company security policy's rules current. The policy an
 operator writes in DAM is read from DAM's internal Sentry API and split once per
-version into role rules and data rules (``company_policy.py``). The role rules,
+version into role rules and data rules (aiac's ``aiac.agent.company_policy``). The role rules,
 who may do what, go to DAM as its company rules (``PUT .../company-rules``),
 which DAM's own policy decides every call from; they are written again whenever
 DAM does not hold them. The data rules, which data may go where, never go to
@@ -65,8 +65,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from aiac.agent import company_policy
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import company_policy  # noqa: E402
 from onboard_dam_agent import decide, load_agent_cr, scopes_of  # noqa: E402
 
 LOG = logging.getLogger("aiac-dam-onboarder")
@@ -264,6 +265,38 @@ class DataCheckApi(JsonApi):
         return self._call("PUT", "/v1/data-rules", {"version": version, "rules": rules})
 
 
+class Keycloak:
+    """The realm's roles, read with a confidential client's service account
+    (``KEYCLOAK_URL``, ``KEYCLOAK_REALM``, ``KEYCLOAK_CLIENT_ID``, ``KEYCLOAK_CLIENT_SECRET``)."""
+
+    def __init__(self) -> None:
+        self.url = os.environ["KEYCLOAK_URL"].rstrip("/")
+        self.realm = os.environ.get("KEYCLOAK_REALM", "platform")
+        self.client_id = os.environ["KEYCLOAK_CLIENT_ID"]
+        self.secret = os.environ["KEYCLOAK_CLIENT_SECRET"]
+
+    def _token(self) -> str:
+        body = urllib.parse.urlencode(
+            {"grant_type": "client_credentials", "client_id": self.client_id, "client_secret": self.secret}
+        ).encode()
+        url = f"{self.url}/realms/{self.realm}/protocol/openid-connect/token"
+        with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=10) as response:
+            return json.load(response)["access_token"]
+
+    def _get(self, token: str, path: str) -> Any:
+        request = urllib.request.Request(
+            f"{self.url}/admin/realms/{self.realm}{path}", headers={"authorization": f"Bearer {token}"}
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    def roles(self) -> list[str]:
+        """The realm's roles a person can hold: Keycloak's own built-ins left out."""
+        token = self._token()
+        built_in = {"offline_access", "uma_authorization", f"default-roles-{self.realm}"}
+        return sorted(r["name"] for r in self._get(token, "/roles") if r["name"] not in built_in)
+
+
 def tool_rules(decided: dict) -> list[dict]:
     """The decisions as DAM's tool rules: an allow for each tool or operation the description
     grants, and a block only where the description itself limits it ("It never closes issues.").
@@ -372,7 +405,7 @@ def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict]) 
     return True
 
 
-def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, connections: list[dict],
+def company_step(kube: Kube, keycloak: Keycloak, state: dict, connections: list[dict],
                  enforcing: dict, dam: DamApi, data_check: DataCheckApi) -> dict:
     """Keep the company rules current. A new policy version is split once (one LLM pass). Its
     access-control rules are written to DAM, which decides every call from them, and its data rules
@@ -390,13 +423,13 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, con
         log("company-policy-splitting", version=policy["version"], chars=len(policy["text"]))
         agents = {a["name"]: a["description"] for a in enforcing.values()}
         roles = keycloak.roles()
-        catalog = company_policy.dg_catalog(DG_RULES_FILE)
+        catalogue = company_policy.load_dg_catalogue(DG_RULES_FILE)
         try:
-            found = company_policy.split(policy["text"], ops, agents, roles, catalog)
+            found = company_policy.split(policy["text"], ops, agents, roles, catalogue)
         except Exception as err:  # noqa: BLE001 - a failed split keeps every covered call denied
             log("company-policy-failed", version=policy["version"], error=type(err).__name__, detail=str(err)[:300])
             return state
-        found = company_policy.checked(found, ops, agents, roles, {r["id"] for r in catalog})
+        found = company_policy.checked(found, ops, agents, roles, catalogue)
         state = {"material": material, "version": policy["version"], "split": found.model_dump()}
         kube.save_company(state)
         log("company-policy-split", version=policy["version"], role_rules=len(found.role_rules),
@@ -410,8 +443,8 @@ def company_step(kube: Kube, keycloak: company_policy.Keycloak, state: dict, con
     return state
 
 
-# The code that splits the company policy: a change to it splits the policy again.
-RENDER_COMPANY = (Path(__file__).resolve().parent / "company_policy.py").read_text()
+# The code that splits the company policy, aiac's component: a change to it splits the policy again.
+RENDER_COMPANY = "".join(p.read_text() for p in sorted(Path(company_policy.__file__).parent.glob("*.py")))
 
 
 def sentry_agents(live: dict) -> dict:
@@ -553,7 +586,7 @@ def main() -> None:
     data_check = DataCheckApi(DATA_CHECK_URL, DATA_RULES_TOKEN)
     agents: dict[str, dict] = kube.load_data()
     company: dict = kube.load_company()
-    keycloak = company_policy.Keycloak()
+    keycloak = Keycloak()
     seen: dict[str, list[dict]] = {}
     log("started", decided=sorted(agents), namespace=AGENT_NAMESPACE, company_version=company.get("version"))
     while True:
