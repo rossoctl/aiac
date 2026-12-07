@@ -5,21 +5,27 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping
+from typing import TypeVar
 
 from langchain_core.messages import BaseMessage
 
-from .models import DataRule, RoleRule, Split
-from .prompts import build_split_messages
+from .models import DataRule, Quote, RoleRule, Split
+from .prompts import build_requote_messages, build_split_messages
+
+_Answer = TypeVar("_Answer", Split, Quote)
+
+# The reason a refused rule is reported with in the split's unmatched.
+NOT_VERBATIM = "not quoted verbatim"
 
 
-def _split_call(messages: list[BaseMessage]) -> Split:
-    """THE split's LLM seam."""
+def _split_call(messages: list[BaseMessage], schema: type[_Answer] = Split) -> _Answer:
+    """THE split's LLM seam: the split's pass (``Split``) and each quote's retry (``Quote``)."""
     from aiac.agent.llm import build_llm, call_with_retry, load_llm_settings
 
     settings = load_llm_settings()
-    runnable = build_llm(settings).with_structured_output(Split)
+    runnable = build_llm(settings).with_structured_output(schema)
     result = call_with_retry(runnable, messages, settings=settings)
-    return result if isinstance(result, Split) else Split.model_validate(result)
+    return result if isinstance(result, schema) else schema.model_validate(result)
 
 
 def split(
@@ -31,29 +37,12 @@ def split(
 ) -> Split:
     """Split the policy text against the operations (name -> description), the agents (name ->
     description), the roles and dg's catalogue (id -> describing fields). An empty policy is no
-    rules, with no LLM call. Each rule's text is a verbatim clause of the policy (``quoted``); its
+    rules, with no LLM call. Each rule's text is a verbatim clause of the policy (``quoted``, which
+    asks the model again for a rule whose text is not); its
     names are not checked yet: see ``checked``."""
     if not text.strip():
         return Split()
     return quoted(_split_call(build_split_messages(text, operations, agents, roles, catalogue)), text)
-
-
-def _sentences(policy: str) -> list[str]:
-    """The policy's sentences (and its lines, for a list), verbatim."""
-    return [s for s in (p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", policy)) if s]
-
-
-def _stem(word: str) -> str:
-    """A crude stem, so "closed", "closes" and "close" are one word to the fallback's match."""
-    for suffix in ("ing", "ed", "es", "s"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
-            word = word[: -len(suffix)]
-            break
-    return word[:-1] if word.endswith("e") and len(word) > 3 else word
-
-
-def _words(text: str) -> set[str]:
-    return {_stem(w) for w in re.findall(r"\w+", text.lower())}
 
 
 def _verbatim(clause: str, policy: str) -> str | None:
@@ -67,35 +56,27 @@ def _verbatim(clause: str, policy: str) -> str | None:
     return found.group(0) if found else None
 
 
-def _sentence_of(clause: str, policy: str) -> str | None:
-    """The policy's sentence the clause comes from: the one sharing most of its words, a word the
-    fewer sentences hold weighing the more; None when no sentence shares any."""
-    want = _words(clause)
-    sentences = [(s, _words(s)) for s in _sentences(policy)]
-    held = {w: sum(w in words for _, words in sentences) for w in want}
-
-    def score(words: set[str]) -> float:
-        return sum(1 / held[w] for w in want & words)
-
-    best = max(sentences, key=lambda s: score(s[1]), default=None)
-    return best[0] if best is not None and score(best[1]) > 0 else None
+def refused(text: str) -> str:
+    """The split's unmatched entry for a rule refused because its text is not a verbatim clause."""
+    return f"{NOT_VERBATIM}: {text}"
 
 
 def quoted(found: Split, policy: str) -> Split:
-    """Each rule's text checked against the policy: kept when it is a verbatim clause of it,
-    otherwise replaced by the whole sentence it comes from, and marked ``whole_sentence``; never
-    a paraphrase. A rule whose text comes from no sentence of the policy is moved to unmatched."""
+    """Each rule's text checked against the policy: kept when it is a verbatim clause of it. For a
+    rule whose text is not, the model is asked once more, for that rule alone, with the policy and
+    the text it gave, for a verbatim clause; when that is still not one, the rule is refused: it is
+    dropped and reported in unmatched (``refused``). No clause is ever guessed."""
     out = Split(unmatched=list(found.unmatched))
 
     def quote(rule: RoleRule | DataRule) -> RoleRule | DataRule | None:
         clause = _verbatim(rule.text, policy)
-        if clause is not None:
-            return rule.model_copy(update={"text": clause, "whole_sentence": False})
-        sentence = _sentence_of(rule.text, policy)
-        if sentence is None:
-            out.unmatched.append(rule.text)
+        if clause is None:
+            retry = _split_call(build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text), Quote)
+            clause = _verbatim(retry.text, policy)
+        if clause is None:
+            out.unmatched.append(refused(rule.text))
             return None
-        return rule.model_copy(update={"text": sentence, "whole_sentence": True})
+        return rule.model_copy(update={"text": clause})
 
     out.role_rules = [r for r in map(quote, found.role_rules) if r is not None]
     out.data_rules = [r for r in map(quote, found.data_rules) if r is not None]
