@@ -1,5 +1,6 @@
-"""The split's prompt: the static instructions in the SYSTEM message, the facts (operations,
-agents, roles, dg's catalogue) and the policy text in the HUMAN message."""
+"""The split's prompts: the static instructions in the SYSTEM message, the facts (operations,
+agents, roles, dg's catalogue) and the policy text in the HUMAN message; and the quote's retry, for
+one rule whose text was not a verbatim clause of the policy."""
 
 from __future__ import annotations
 
@@ -41,4 +42,19 @@ def build_split_messages(
     return [
         SystemMessage(content=INSTRUCTIONS),
         HumanMessage(content=f"Facts:\n{json.dumps(facts, indent=1)}\n\nPolicy:\n{text}"),
+    ]
+
+
+REQUOTE_INSTRUCTIONS = """You quote the clause of a company security policy that states one rule.
+
+The rule was found in the policy, but its text is not copied from it. Give the exact clause of the policy that states this rule, copied character for character: a verbatim substring of the policy, as short as still makes sense on its own. Never paraphrase, reorder, fix or complete it. When the policy states the rule in two places, quote one."""  # noqa: E501
+
+
+def build_requote_messages(policy: str, rule: Mapping[str, object], bad_text: str) -> list[BaseMessage]:
+    """The two messages of the quote's retry for one rule: the rule (its fields but its text), the
+    text it was given, which is not a verbatim clause, and the policy."""
+    return [
+        SystemMessage(content=REQUOTE_INSTRUCTIONS),
+        HumanMessage(content=f"Rule:\n{json.dumps(dict(rule), indent=1)}\n\n"
+                             f"Its text, not found verbatim in the policy:\n{bad_text}\n\nPolicy:\n{policy}"),
     ]
