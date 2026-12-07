@@ -261,6 +261,17 @@ def test_a_tool_the_server_added_is_decided_too(dam):
     assert "ui_get" in state["agent-w"]["connections"]["conn-1"]["tools"]
 
 
+def test_a_limit_never_blocks_a_tool_that_only_reads(dam):
+    """qa-signoff "never relabels issues": get_label, which only reads labels, gets no block from
+    that limit and follows the owner's default."""
+    dam.connections["agent-q"] = [github(tools=["issue_read", "issue_write", "get_label"])]
+    run(dam, FakeKube([cr("agent-q", description=DESCRIPTIONS[1], sentry=True)]), {})
+    (put,) = dam.puts()
+    rules = {(r["tool"], r["operation"]): r["mode"] for r in put["body"]["rules"]}
+    # "never relabels" speaks of labels, but get_label only reads them: no block, no rule.
+    assert ("get_label", None) not in rules
+
+
 def test_a_tool_the_description_does_not_name_gets_no_rule(dam):
     dam.connections["agent-w"] = [github(tools=["issue_read", "list_tags", "search_code"])]
     run(dam, FakeKube([cr("agent-w", sentry=True)]), {})

@@ -163,8 +163,9 @@ def decide(agent: dict, tools: dict, connection: str, host: str) -> dict:
             "basis": basis,
             # A deny the description itself states (a limit sentence speaks of the tool), as
             # opposed to a tool the description simply does not name, which keeps no rule and
-            # follows the owner's default.
-            "limited": eff == "deny" and bool(speaking_of(name, limits)),
+            # follows the owner's default. A limit says what the agent does not do to something
+            # ("It never relabels issues"), so it never limits a tool that only reads.
+            "limited": eff == "deny" and not tools[name].get("readOnlyHint") and bool(speaking_of(name, limits)),
             "reason": reason_for(name, eff, basis, agent["description"]),
             "readOnlyHint": tools[name].get("readOnlyHint"),
         }
