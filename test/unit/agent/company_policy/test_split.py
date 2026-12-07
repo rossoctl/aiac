@@ -36,7 +36,7 @@ AGENTS = {
     "qa-signoff": "Final QA review. It reads an issue and its history, posts the sign-off comment, and closes the issue as completed, or as not planned. It never relabels issues and never changes what an issue says.",
 }
 ROLES = ["developer", "tester"]
-# dg's catalogue as load_dg_catalogue gives it (a copy of the shipped rules_source.json's three rules).
+# dg's catalogue as fetch_dg_catalogue gives it (a copy of the shipped rules_source.json's three rules).
 CATALOGUE = {
     "DG-001": {"name": "pii_to_untrusted_external",
                "explanation": "PII detected in payload sent to UNTRUSTED_EXTERNAL destination. Data exfiltration risk.",
@@ -102,8 +102,8 @@ def test_the_prompt_lists_the_facts_and_the_catalogue_by_id():
 
 
 def test_the_component_exports_its_models_and_calls():
-    assert set(company_policy.__all__) == {"NOT_VERBATIM", "DataRule", "RoleRule", "Split", "checked",
-                                          "load_dg_catalogue", "quoted", "refused", "split"}
+    assert set(company_policy.__all__) == {"NOT_VERBATIM", "DataRule", "DgCatalogueUnavailable", "RoleRule",
+                                          "Split", "checked", "fetch_dg_catalogue", "quoted", "refused", "split"}
 
 
 COMPOUND = "Only testers close an issue, and the QA sign-off agent is used by testers only."
