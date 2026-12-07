@@ -56,3 +56,28 @@ def test_missing_policy_file_raises(tmp_path, monkeypatch):
 
     with pytest.raises(OSError):
         build_role_rules(_role(), [_scope()])
+
+
+# --------------------------------------------------------------------------- #
+# A policy text given in-process (``policy_text``) reaches the proposer, and   #
+# no file is read inside the block; outside it the file source is back.        #
+# --------------------------------------------------------------------------- #
+def test_a_given_policy_text_reaches_proposer_and_no_file_is_read(tmp_path, monkeypatch):
+    from aiac.agent.policy_rules_builder.policy_source import FilePolicySource, get_policy_source, policy_text
+
+    monkeypatch.setenv("AIAC_POLICY_FILE", str(tmp_path / "does-not-exist.md"))
+    with ExitStack() as stack:
+        sc = stack.enter_context(
+            patch(
+                "aiac.agent.policy_rules_builder.graph._structured_call",
+                side_effect=[
+                    RoleSelection(granted_scope_names=["write"], reasoning="r"),
+                    AuditVerdict(approved=True),
+                ],
+            )
+        )
+        with policy_text("GIVEN IN PROCESS"):
+            build_role_rules(_role(), [_scope()])
+
+    assert "GIVEN IN PROCESS" in sc.call_args_list[0].args[1][1].content
+    assert isinstance(get_policy_source(), FilePolicySource)

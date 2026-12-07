@@ -43,6 +43,11 @@ without touching the rest of the graph.
   The PRB is **unaware of provenance** — it consumes the digested artifact exactly as it once
   consumed source prose; wiring `AIAC_POLICY_FILE` to the stored digest is the standalone unit's job
   (#2555 / #2559), not the PRB's.
+- **Policy text given in-process:** a caller that holds the policy text itself (the DAM
+  integration, `aiac.integrations.dam`, which composes its organisation policy from its own
+  settings) wraps its PRB calls in `policy_source.policy_text(text)`. Inside that block
+  `get_policy_source()` answers a `TextPolicySource` with that text and no file is read. The text
+  is held in a context variable, so it stays the caller's own.
 - **Phase 2 (later issue):** policy **and** domain knowledge live in a ChromaDB vector store;
   the PRB does RAG retrieval over the `aiac-policies` and `aiac-domain-knowledge` collections
   (query text derived from the focal entity), respecting `CHROMA_N_RESULTS`. This swaps in a
