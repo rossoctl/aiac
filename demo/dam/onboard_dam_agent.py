@@ -12,7 +12,9 @@ facts and calls aiac's unmodified Policy Rules Builder:
 
 The PRB's rules become a decision document: one entry per tool (per operation for a tool such
 as ``issue_write``), allow or deny, with the reason, which is the description's own words quoted
-verbatim. A tool no rule mentions is denied. The controller (``controller.py``) writes the
+verbatim, and whether the description itself limits it: both as aiac's decision states them, per
+rule (``PolicyRule.basis`` / ``PolicyRule.limit``), never matched from words here. A tool no rule
+mentions is denied. The controller (``controller.py``) writes the
 decisions to DAM as the tool rules of each of the agent's MCP Connections; nothing here renders Rego or
 talks to an OPA.
 
@@ -30,7 +32,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,61 +44,13 @@ def load_agent(path: Path) -> dict:
     return load_agent_cr(json.loads(path.read_text()))
 
 
-_NEGATION = re.compile(r"\b(never|not|no|without|only|must not|cannot)\b", re.IGNORECASE)
-
 # The longest reason DAM keeps for a rule.
 REASON_LIMIT = 1000
-
-
-def sentences(description: str) -> list[str]:
-    """The description's sentences, as written."""
-    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", description.strip()) if x.strip(" .!?")]
-
-
-def is_limit(sentence: str) -> bool:
-    """A sentence that says what the agent does not do. "Closes the issue as completed, or as
-    not planned" names a GitHub close reason, not a limit."""
-    return bool(_NEGATION.search(re.sub(r"\bnot planned\b", "", sentence, flags=re.IGNORECASE)))
-
-
-_GENERIC_TOOL_WORDS = {"get", "list", "read", "write", "search", "create", "update", "delete", "add", "to", "and", "or"}
-
-
-def speaking_of(tool: str, said: list[str]) -> list[str]:
-    """The sentences that speak of what the tool does (``add_issue_comment`` -> the sentences
-    about commenting, ``issue_write.close`` -> the sentences about closing)."""
-    words = [w for w in re.split(r"[_.]", tool.lower()) if w not in _GENERIC_TOOL_WORDS and len(w) > 2]
-    words = [w.rstrip("s") for w in words if w not in {"issue", "issues"}]
-    return [x for x in said if any(w in x.lower() for w in words)]
-
-
-def granting_sentence(tool: str, description: str) -> str:
-    """The first description sentence that speaks of what the tool does, verbatim; empty when no
-    sentence names it."""
-    found = speaking_of(tool, sentences(description))
-    return found[0] if found else ""
 
 
 def _quote(text: str) -> str:
     """The description's words as DAM keeps a reason: trimmed, whitespace collapsed, capped."""
     return " ".join(text.split())[:REASON_LIMIT].strip()
-
-
-def reason_for(tool: str, effect: str, basis: str, description: str) -> str:
-    """The reason a decision is kept with: the description's own words, quoted verbatim, which
-    DAM shows as coming from the Agent's description. For an allow, the sentence that grants the
-    tool; for a deny, the limit sentences that speak of it, else the sentences that say what the
-    agent does, since the tool is not among them (a limit about another tool is never its
-    reason); the description itself when it says nothing else. Never a paraphrase, never the
-    mechanism that derived the decision."""
-    said = sentences(description)
-    limits = [x for x in said if is_limit(x)]
-    job = [x for x in said if not is_limit(x)]
-    if effect == "allow":
-        chosen = speaking_of(tool, said)[:1] or job
-    else:
-        chosen = speaking_of(tool, limits) or job
-    return _quote(" ".join(chosen) or description)
 
 
 def load_agent_cr(cr: dict) -> dict:
@@ -163,30 +116,28 @@ def decide(agent: dict, connection: dict) -> dict:
     ]
     rules = build_role_rules(role, scopes) if scopes else []
 
-    effect: dict[str, str] = {}
+    # The rule that decides each tool: deny-overrides, as in aiac's own policy model.
+    decided: dict = {}
     for rule in rules:
         tool = rule.scope.name.removeprefix(prefix)
         if tool not in tools:
             continue
-        # deny-overrides, as in aiac's own policy model
-        if rule.effect == RuleEffect.DENY or effect.get(tool) != "deny":
-            effect[tool] = "deny" if rule.effect == RuleEffect.DENY else "allow"
-
-    said = sentences(agent["description"])
-    limits = [x for x in said if is_limit(x)]
+        if rule.effect == RuleEffect.DENY or tool not in decided or decided[tool].effect != RuleEffect.DENY:
+            decided[tool] = rule
 
     def entry(name: str) -> dict:
-        eff = effect.get(name, "deny")
-        basis = "rule" if name in effect else "no rule grants it"
+        rule = decided.get(name)
+        eff = "deny" if rule is None or rule.effect == RuleEffect.DENY else "allow"
         return {
             "effect": eff,
-            "basis": basis,
-            # A deny the description itself states (a limit sentence speaks of the tool), as
-            # opposed to a tool the description simply does not name, which keeps no rule and
-            # follows the owner's default. A limit says what the agent does not do to something
-            # ("It never relabels issues"), so it never limits a tool that only reads.
-            "limited": eff == "deny" and not tools[name].get("readOnlyHint") and bool(speaking_of(name, limits)),
-            "reason": reason_for(name, eff, basis, agent["description"]),
+            "basis": "rule" if rule is not None else "no rule grants it",
+            # A deny the description itself states, as aiac's decision says (``PolicyRule.limit``),
+            # as opposed to a tool the description simply does not grant, which keeps no rule and
+            # follows the owner's default.
+            "limited": eff == "deny" and rule is not None and rule.limit,
+            # The description sentence(s) the decision rests on, verbatim, as aiac checked them
+            # (``PolicyRule.basis``); the description itself when the decision names none.
+            "reason": _quote((rule.basis if rule is not None else None) or agent["description"]),
             "readOnlyHint": tools[name].get("readOnlyHint"),
         }
 
