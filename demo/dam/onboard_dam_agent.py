@@ -81,17 +81,17 @@ def _quote(text: str) -> str:
 def reason_for(tool: str, effect: str, basis: str, description: str) -> str:
     """The reason a decision is kept with: the description's own words, quoted verbatim, which
     DAM shows as coming from the Agent's description. For an allow, the sentence that grants the
-    tool; for a deny by a rule, the limit sentences that speak of it (else every limit sentence);
-    for a tool no rule grants, the description itself. Never a paraphrase, never the mechanism
-    that derived the decision."""
+    tool; for a deny, the limit sentences that speak of it, else the sentences that say what the
+    agent does, since the tool is not among them (a limit about another tool is never its
+    reason); the description itself when it says nothing else. Never a paraphrase, never the
+    mechanism that derived the decision."""
     said = sentences(description)
     limits = [x for x in said if is_limit(x)]
+    job = [x for x in said if not is_limit(x)]
     if effect == "allow":
-        chosen = speaking_of(tool, said)[:1] or [x for x in said if not is_limit(x)]
-    elif basis == "rule":
-        chosen = speaking_of(tool, limits) or limits
+        chosen = speaking_of(tool, said)[:1] or job
     else:
-        chosen = []
+        chosen = speaking_of(tool, limits) or job
     return _quote(" ".join(chosen) or description)
 
 

@@ -212,7 +212,8 @@ def test_onboarding_writes_the_rules_to_dam(dam):
     # The reasons are the description's own sentences, verbatim.
     assert rules[("issue_write", "close")]["reason"] == "It never closes issues."
     assert rules[("add_issue_comment", None)]["reason"].startswith("It reads and summarizes issues, posts comments")
-    assert rules[("issue_write", "assign")]["reason"] == WORKBENCH
+    # An operation no limit speaks of is denied for not being the agent's job: that is what it quotes.
+    assert rules[("issue_write", "assign")]["reason"] == WORKBENCH.removesuffix(" It never closes issues.")
     for rule in rules.values():
         assert set(re.split(r"(?<=[.!?])\s+", rule["reason"])) <= description_sentences()
 
@@ -340,6 +341,16 @@ def test_the_reason_names_the_limit_that_speaks_of_the_tool():
     assert reason_for("issue_write.close", "allow", "rule", qa).startswith("It reads an issue and its history")
     assert reason_for("merge_pull_request", "deny", "rule", DESCRIPTIONS[3]) == "Does not merge."
     assert reason_for("get_me", "deny", "no rule grants it", "x" * 2000) == "x" * 1000
+
+
+def test_a_deny_no_limit_speaks_of_quotes_what_the_agent_does_not_another_limit():
+    job = ("Helps the team work on issues in the s-and-p-team demo repositories. It reads and summarizes issues, "
+           "posts comments, and hands an issue back and forth between the developer and the tester with its "
+           "labels, ready for testing or needs a fix.")
+    for op in ["issue_write.reopen", "issue_write.assign", "issue_write.edit", "issue_write.create"]:
+        assert reason_for(op, "deny", "rule", WORKBENCH) == job
+    assert reason_for("issue_write.close", "deny", "rule", WORKBENCH) == "It never closes issues."
+    assert reason_for("delete_repository", "deny", "no rule grants it", WORKBENCH) == job
 
 
 def test_description_rules_dam_cleared_are_written_again_without_the_llm(dam, stub_prb):
