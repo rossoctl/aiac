@@ -540,6 +540,18 @@ def test_a_policy_without_data_rules_writes_none_to_the_data_check(dam, company,
     assert data_check.held == {"version": 4, "rules": []}
 
 
+def test_before_any_policy_is_saved_dam_gets_nothing_and_the_data_check_no_rules(dam, company, data_check,
+                                                                                monkeypatch):
+    import company_policy
+
+    monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split())
+    dam.policy = {"text": "", "version": 0, "rulesVersion": None, "rules": []}
+    company["step"]()
+    company["step"]()
+    assert company_puts(dam) == []
+    assert data_check.held == {"version": 0, "rules": []}
+
+
 def test_a_newer_version_the_data_check_holds_is_left_alone(dam, company, data_check):
     data_check.held = {"version": 9, "rules": []}
     dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}

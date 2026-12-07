@@ -322,7 +322,10 @@ def _comparable(rules: list[dict]) -> list:
 
 def write_company_rules(dam: DamApi, policy: dict, rules: list[dict]) -> bool:
     """Write the version's company rules to DAM unless DAM holds them already. Returns whether DAM
-    holds them afterwards; a stale version (the operator saved again) is left to the next loop."""
+    holds them afterwards; a stale version (the operator saved again) is left to the next loop.
+    Before any policy is saved (version 0) DAM has no version to hold rules for, and none to write."""
+    if policy["version"] == 0 and not rules:
+        return True
     if policy.get("rulesVersion") == policy["version"] and _comparable(policy.get("rules") or []) == _comparable(rules):
         return True
     try:
