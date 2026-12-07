@@ -1,7 +1,7 @@
 """Unit tests for the Company Policy Splitter (``aiac.agent.company_policy``).
 
-No live LLM in the unit lane: the split's seam (``split._split_call``) is patched to observe the
-messages it is handed. ``test_split_the_story_policy`` calls the real LLM (``LLM_*``), is tagged
+No live LLM in the unit lane: the split's seam (``split._split_call``) is patched, as a fake LLM,
+to observe the messages it is handed and to answer with chosen rules. ``test_split_the_story_policy`` calls the real LLM (``LLM_*``), is tagged
 ``llm`` and skips cleanly without it.
 """
 
@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from aiac.agent import company_policy
-from aiac.agent.company_policy import DataRule, RoleRule, Split, checked, load_dg_catalogue, split
+from aiac.agent.company_policy import DataRule, RoleRule, Split, checked, load_dg_catalogue, quoted, split
 from aiac.agent.company_policy.prompts import INSTRUCTIONS, build_split_messages
 
 _SEAM = "aiac.agent.company_policy.split._split_call"
@@ -82,7 +82,7 @@ def test_an_empty_policy_is_no_rules_without_an_llm_call():
 def test_split_hands_the_seam_the_policy_and_its_facts():
     answer = Split(unmatched=[STORY])
     with patch(_SEAM, return_value=answer) as seam:
-        assert split(STORY, OPS, AGENTS, ROLES, CATALOGUE) is answer
+        assert split(STORY, OPS, AGENTS, ROLES, CATALOGUE) == answer
     (messages,) = seam.call_args.args
     assert messages == build_split_messages(STORY, OPS, AGENTS, ROLES, CATALOGUE)
 
@@ -115,7 +115,63 @@ def test_dg_catalogue_is_read_from_dgs_rules_file(tmp_path):
 
 
 def test_the_component_exports_its_models_and_calls():
-    assert set(company_policy.__all__) == {"DataRule", "RoleRule", "Split", "checked", "load_dg_catalogue", "split"}
+    assert set(company_policy.__all__) == {"DataRule", "RoleRule", "Split", "checked", "load_dg_catalogue", "quoted",
+                                          "split"}
+
+
+COMPOUND = "Only testers close an issue, and the QA sign-off agent is used by testers only."
+CLOSE = RoleRule(text="Only testers close an issue", operations=["GitHub.issue_write.close"], roles=["tester"])
+QA = RoleRule(text="the QA sign-off agent is used by testers only.", agents=["qa-signoff"], roles=["tester"])
+
+
+def fake_llm(*rules: RoleRule | DataRule, unmatched: list[str] | None = None):
+    """The split's LLM seam answering with these rules."""
+    return patch(_SEAM, return_value=Split(role_rules=[r for r in rules if isinstance(r, RoleRule)],
+                                           data_rules=[r for r in rules if isinstance(r, DataRule)],
+                                           unmatched=unmatched or []))
+
+
+def test_two_rules_from_one_compound_sentence_keep_their_own_clauses():
+    with fake_llm(CLOSE, QA):
+        found = split(STORY, OPS, AGENTS, ROLES, CATALOGUE)
+    assert [(r.text, r.whole_sentence) for r in found.role_rules] == [
+        ("Only testers close an issue", False), ("the QA sign-off agent is used by testers only.", False)]
+
+
+def test_a_verbatim_clause_is_kept():
+    data = DataRule(text="Personal data and restricted data must not be sent to an untrusted external destination.",
+                    dg_rules=["DG-001", "DG-004"])
+    with fake_llm(CLOSE, data):
+        found = split(STORY, OPS, AGENTS, ROLES, CATALOGUE)
+    assert found.role_rules == [CLOSE] and found.data_rules == [data]
+
+
+def test_a_clause_differing_only_in_whitespace_is_quoted_as_the_policy_writes_it():
+    policy = "Only testers close\nan issue, and the QA sign-off agent is used by testers only."
+    (rule,) = quoted(Split(role_rules=[CLOSE]), policy).role_rules
+    assert rule.text == "Only testers close\nan issue" and not rule.whole_sentence
+
+
+def test_a_clause_that_is_not_verbatim_falls_back_to_its_whole_sentence_marked():
+    paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
+    with fake_llm(paraphrase, QA):
+        found = split(STORY, OPS, AGENTS, ROLES, CATALOGUE)
+    assert [(r.text, r.whole_sentence) for r in found.role_rules] == [
+        (COMPOUND, True), ("the QA sign-off agent is used by testers only.", False)]
+    assert found.role_rules[0].operations == ["GitHub.issue_write.close"]
+    # The mark is kept with the split, for a reviewer.
+    assert Split.model_validate(found.model_dump()).role_rules[0].whole_sentence is True
+
+
+def test_a_rule_whose_text_comes_from_no_sentence_is_unmatched():
+    invented = RoleRule(text="Admins merge.", operations=["GitHub.delete_repository"], roles=["tester"])
+    with fake_llm(CLOSE, invented, unmatched=["Be kind."]):
+        found = split(STORY, OPS, AGENTS, ROLES, CATALOGUE)
+    assert found.role_rules == [CLOSE] and found.unmatched == ["Be kind.", "Admins merge."]
+
+
+def test_the_mark_is_not_asked_of_the_model():
+    assert "whole_sentence" not in json.dumps(Split.model_json_schema())
 
 
 @pytest.mark.llm
@@ -126,7 +182,11 @@ def test_split_the_story_policy():
     assert found.unmatched == []
     close = [r for r in found.role_rules if "GitHub.issue_write.close" in r.operations]
     assert close and close[0].roles == ["tester"]
-    assert any(r.agents == ["qa-signoff"] and r.roles == ["tester"] for r in found.role_rules)
+    qa = [r for r in found.role_rules if r.agents == ["qa-signoff"] and r.roles == ["tester"]]
+    assert qa
+    # One compound sentence, two rules: each quotes its own clause of it.
+    assert close[0].text in COMPOUND and qa[0].text in COMPOUND and close[0].text != qa[0].text
+    assert all(r.text in STORY and not r.whole_sentence for r in found.role_rules + found.data_rules)
     base = [r for r in found.role_rules if "GitHub.add_issue_comment" in r.operations]
     assert base and sorted(base[0].roles) == ROLES and "GitHub.issue_write.label" in base[0].operations
     assert any("DG-001" in r.dg_rules for r in found.data_rules)
