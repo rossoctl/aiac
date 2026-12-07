@@ -22,7 +22,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import controller  # noqa: E402
-from onboard_dam_agent import reason_for  # noqa: E402
+import onboard_dam_agent  # noqa: E402
+from aiac.agent.policy_rules_builder.graph import build_role_rules as REAL_BUILD_ROLE_RULES  # noqa: E402
 
 TOKEN = "test-service-token-7f3a"
 POLICY = "Agents may do what their description says they do, and nothing else."
@@ -31,14 +32,28 @@ WORKBENCH = ("Helps the team work on issues in the s-and-p-team demo repositorie
              "labels, ready for testing or needs a fix. It never closes issues.")
 MECHANISM = re.compile(r"\b(aiac|dg|opa|rego|policy service|sidecar|prb)\b", re.IGNORECASE)
 
-# What the stubbed PRB decides, by scope: everything else has no rule.
-ALLOW = {"issue_read", "add_issue_comment", "issue_write.label"}
-DENY = {"issue_write.close"}
+WORKBENCH_JOB = ("It reads and summarizes issues, posts comments, and hands an issue back and forth between the "
+                 "developer and the tester with its labels, ready for testing or needs a fix.")
+
+# What the stubbed PRB decides, by scope, as aiac's decision carries it: (effect, basis, limit).
+# Everything else has no rule. issue_write.reopen is a deny the description does not state.
+DECIDED = {
+    "issue_read": ("allow", WORKBENCH_JOB, False),
+    "add_issue_comment": ("allow", WORKBENCH_JOB, False),
+    "issue_write.label": ("allow", WORKBENCH_JOB, False),
+    "issue_write.close": ("deny", "It never closes issues.", True),
+    "issue_write.reopen": ("deny", None, False),
+}
+
+
+def decide_as(monkeypatch, table: dict) -> None:
+    """The stubbed PRB decides ``table`` instead of ``DECIDED``."""
+    monkeypatch.setitem(globals(), "DECIDED", table)
 
 
 @pytest.fixture(autouse=True)
 def stub_prb(monkeypatch):
-    """The PRB's LLM call: allow ALLOW, deny DENY, no rule for the rest."""
+    """The PRB's LLM call: each scope of DECIDED with its effect, basis and limit, no rule for the rest."""
     from aiac.agent.policy_rules_builder import graph
     from aiac.policy.model.models import PolicyRule, RuleEffect
 
@@ -49,10 +64,11 @@ def stub_prb(monkeypatch):
         out = []
         for scope in scopes:
             tool = scope.name.split(".", 1)[1]
-            if tool in ALLOW:
-                out.append(PolicyRule(role=role, scope=scope, effect=RuleEffect.ALLOW))
-            elif tool in DENY:
-                out.append(PolicyRule(role=role, scope=scope, effect=RuleEffect.DENY))
+            if tool in DECIDED:
+                effect, basis, limit = DECIDED[tool]
+                out.append(PolicyRule(role=role, scope=scope, basis=basis, limit=limit,
+                                      basis_source="quoted" if basis else None,
+                                      effect=RuleEffect.ALLOW if effect == "allow" else RuleEffect.DENY))
         return out
 
     monkeypatch.setattr(graph, "build_role_rules", build_role_rules)
@@ -293,7 +309,6 @@ def test_no_host_connection_or_tool_catalogue_is_set_in_code():
         for name in ("api.githubcopilot.com", "github-mcp", "MCP_HOST", "CONNECTION", "TOOLS_FILE",
                      "github-mcp-tools.json"):
             assert name not in code, f"{source} names {name}"
-        # ("create" is among speaking_of's generic words, a heuristic, not an operation list.)
         for op in ("close", "reopen", "assign", "label", "edit"):
             assert f'"{op}"' not in code, f"{source} lists the operation {op}"
         assert '"issue_write"' not in code
@@ -372,15 +387,53 @@ def test_a_tool_the_server_added_is_decided_at_the_next_onboarding(dam, stub_prb
     assert len(stub_prb) == 3
 
 
-def test_a_limit_never_blocks_a_tool_that_only_reads(dam):
-    """qa-signoff "never relabels issues": get_label, which only reads labels, gets no block from
-    that limit and follows the owner's default."""
+QA = ("Final QA review. It reads an issue and its history, posts the sign-off comment, and closes the issue as "
+      "completed, or as not planned. It never relabels issues and never changes what an issue says.")
+QA_JOB = ("It reads an issue and its history, posts the sign-off comment, and closes the issue as completed, or as "
+          "not planned.")
+QA_LIMIT = "It never relabels issues and never changes what an issue says."
+
+
+def test_the_decision_alone_says_what_never_relabels_limits(dam, monkeypatch):
+    """#14, qa-signoff: aiac's decision says "never relabels issues" limits issue_write.label, and
+    get_label, which only reads labels, is not limited (here a deny the description does not state):
+    the adapter blocks the one, with its sentence, and writes no rule for the other."""
+    decide_as(monkeypatch, {
+        "issue_read": ("allow", QA_JOB, False),
+        "issue_write.close": ("allow", QA_JOB, False),
+        "issue_write.label": ("deny", QA_LIMIT, True),
+        "get_label": ("deny", None, False),
+    })
     dam.connections["agent-q"] = [github(tools=["issue_read", "issue_write", "get_label"])]
-    run(dam, FakeKube([cr("agent-q", description=DESCRIPTIONS[1], sentry=True)]), {})
+    run(dam, FakeKube([cr("agent-q", description=QA, sentry=True)]), {})
     (put,) = dam.puts()
-    rules = {(r["tool"], r["operation"]): r["mode"] for r in put["body"]["rules"]}
-    # "never relabels" speaks of labels, but get_label only reads them: no block, no rule.
-    assert ("get_label", None) not in rules
+    rules = {(r["tool"], r["operation"]): (r["mode"], r["reason"]) for r in put["body"]["rules"]}
+    assert rules == {
+        ("issue_read", None): ("allow", QA_JOB),
+        ("issue_write", "close"): ("allow", QA_JOB),
+        ("issue_write", "label"): ("block", QA_LIMIT),
+    }
+
+
+def test_a_limit_the_decision_states_blocks_even_a_tool_that_reads(dam, monkeypatch):
+    """The adapter keeps no read-only exception of its own: a limit is what the decision says."""
+    decide_as(monkeypatch, {"get_label": ("deny", "It never looks at labels.", True)})
+    dam.connections["agent-q"] = [github(tools=["get_label"])]
+    run(dam, FakeKube([cr("agent-q", description="Reads issues. It never looks at labels.", sentry=True)]), {})
+    (put,) = dam.puts()
+    assert put["body"]["rules"] == [{"tool": "get_label", "operation": None, "mode": "block",
+                                     "reason": "It never looks at labels."}]
+
+
+def test_a_deny_without_a_limit_gets_no_rule(dam):
+    """issue_write.reopen: the decision denies it but the description states no limit on it."""
+    dam.connections["agent-w"] = [github(tools=["issue_write"])]
+    state: dict = {}
+    run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
+    (put,) = dam.puts()
+    assert {(r["operation"], r["mode"]) for r in put["body"]["rules"]} == {("label", "allow"), ("close", "block")}
+    reopen = state["agent-w"]["connections"]["conn-1"]["tools"]["issue_write.reopen"]
+    assert (reopen["effect"], reopen["limited"]) == ("deny", False)
 
 
 def test_a_tool_the_description_does_not_name_gets_no_rule(dam):
@@ -461,35 +514,50 @@ DESCRIPTIONS = [
 ]
 
 
-@pytest.mark.parametrize("description", DESCRIPTIONS)
-@pytest.mark.parametrize("tool", ["issue_read", "add_issue_comment", "issue_write.close", "issue_write.label",
-                                  "merge_pull_request", "delete_repository"])
-@pytest.mark.parametrize("effect,basis", [("allow", "rule"), ("deny", "rule"), ("deny", "no rule grants it")])
-def test_the_reason_is_the_description_verbatim(description, tool, effect, basis):
-    reason = reason_for(tool, effect, basis, description)
-    assert reason and len(reason) <= 1000
-    assert reason in " ".join(description.split())
-    assert not MECHANISM.search(reason)
-    assert "for agent" not in reason and tool not in reason
+def test_an_allow_uses_its_basis_and_a_rule_without_one_the_description_capped(monkeypatch):
+    long = "Reads issues. " + "x" * 2000
+    decide_as(monkeypatch, {"issue_read": ("allow", "Reads issues.", False),
+                            "add_issue_comment": ("allow", None, False)})
+    agent = {"id": "a", "name": "a", "description": long}
+    tools = onboard_dam_agent.decide(agent, github(tools=["issue_read", "add_issue_comment", "search_code"]))["tools"]
+    assert tools["issue_read"]["reason"] == "Reads issues."
+    assert tools["add_issue_comment"]["reason"] == long[:1000]
+    assert tools["search_code"]["reason"] == long[:1000] and tools["search_code"]["basis"] == "no rule grants it"
+    for t in tools.values():
+        assert not MECHANISM.search(t["reason"]) and "for agent" not in t["reason"]
 
 
-def test_the_reason_names_the_limit_that_speaks_of_the_tool():
-    qa = DESCRIPTIONS[1]
-    assert reason_for("issue_write.label", "deny", "rule", qa) == \
-        "It never relabels issues and never changes what an issue says."
-    assert reason_for("issue_write.close", "allow", "rule", qa).startswith("It reads an issue and its history")
-    assert reason_for("merge_pull_request", "deny", "rule", DESCRIPTIONS[3]) == "Does not merge."
-    assert reason_for("get_me", "deny", "no rule grants it", "x" * 2000) == "x" * 1000
+def test_no_regex_or_word_match_heuristic_remains_in_the_adapter():
+    """#14: the reason and the limit come from aiac's decision, not from matching words."""
+    for name in ("_NEGATION", "is_limit", "speaking_of", "sentences", "reason_for", "granting_sentence",
+                 "_GENERIC_TOOL_WORDS"):
+        assert not hasattr(onboard_dam_agent, name), name
+    code = (HERE / "onboard_dam_agent.py").read_text()
+    assert "import re" not in code and "re.compile" not in code and "re.split" not in code
+    assert 'get("readOnlyHint") and' not in code, "no read-only exception to a limit"
 
 
-def test_a_deny_no_limit_speaks_of_quotes_what_the_agent_does_not_another_limit():
-    job = ("Helps the team work on issues in the s-and-p-team demo repositories. It reads and summarizes issues, "
-           "posts comments, and hands an issue back and forth between the developer and the tester with its "
-           "labels, ready for testing or needs a fix.")
-    for op in ["issue_write.reopen", "issue_write.assign", "issue_write.edit", "issue_write.create"]:
-        assert reason_for(op, "deny", "rule", WORKBENCH) == job
-    assert reason_for("issue_write.close", "deny", "rule", WORKBENCH) == "It never closes issues."
-    assert reason_for("delete_repository", "deny", "no rule grants it", WORKBENCH) == job
+@pytest.mark.llm
+def test_live_the_qa_signoff_limit_falls_on_label_not_get_label(monkeypatch):
+    """Live LLM, deselected by default (``-m llm``): the real Policy Rules Builder, on qa-signoff's
+    description, limits issue_write.label with its sentence and does not limit get_label."""
+    import os
+
+    missing = [k for k in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY") if not os.environ.get(k)]
+    if missing:
+        pytest.skip(f"no LLM endpoint: {', '.join(missing)} not set")
+    monkeypatch.setenv("AIAC_POLICY_FILE", str(HERE / "policy.md"))
+    from aiac.agent.policy_rules_builder import graph
+    monkeypatch.setattr(graph, "build_role_rules", REAL_BUILD_ROLE_RULES)
+
+    agent = {"id": "qa-signoff", "name": "qa-signoff", "description": QA}
+    tools = onboard_dam_agent.decide(agent, github(tools=["issue_read", "issue_write", "get_label",
+                                                          "add_issue_comment"]))["tools"]
+    label, get_label = tools["issue_write.label"], tools["get_label"]
+    assert (label["effect"], label["limited"]) == ("deny", True)
+    assert "never relabels" in label["reason"] and label["reason"] in QA
+    assert not get_label["limited"]
+    assert tools["issue_write.close"]["effect"] == "allow"
 
 
 def test_description_rules_dam_cleared_are_written_again_without_the_llm(dam, stub_prb):
