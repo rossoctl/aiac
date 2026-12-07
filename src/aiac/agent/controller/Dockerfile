@@ -17,4 +17,6 @@ USER 10001
 
 EXPOSE 7070
 
+# The same image runs the DAM integration (aiac.integrations.dam) with:
+#   command: ["python", "-u", "-m", "aiac.integrations.dam"]   (health on port 8080: /healthz, /readyz)
 CMD ["uvicorn", "aiac.agent.controller.routes:app", "--host", "0.0.0.0", "--port", "7070"]

@@ -1,0 +1,134 @@
+# DAM integration (`aiac.integrations.dam`)
+
+Sentry on DAM, as an aiac component. Sentry is the product; this is its aiac part on DAM. It
+replaces the demo script that lived in `demo/dam/` (s-and-p-team/dam#17, #18, #19).
+
+## What it does
+
+One loop, every `AIAC_DAM_POLL_SECONDS`:
+
+1. **Onboarding** (`onboarding.py`). List DAM's Agent resources (Kubernetes API, the pod's
+   ServiceAccount). For each agent with Sentry on (`spec.sentry: true`), read its MCP Connections
+   from DAM's internal Sentry API (`GET /internal/sentry/agents/{id}/tool-rules`): each Connection's
+   name, host, the tools DAM read from the server and the operations DAM names for them. Decide
+   every tool (every operation, for a tool DAM decides per operation) with the Policy Rules Builder,
+   from the agent's description and the organisation policy, and write the decisions as that
+   Connection's tool rules (`PUT .../connections/{id}/tool-rules`):
+   - an `allow` for what the description grants;
+   - a `block` only where the description itself states a limit (`PolicyRule.limit`);
+   - no rule otherwise, so the owner's default applies;
+   - each reason is the decision's basis, the description's words verbatim (`PolicyRule.basis`).
+
+   An agent is decided again only when its fingerprint changes: its name and description, its
+   Connections with their tools and operations, the organisation policy, or the code that renders
+   the reasons. When DAM no longer holds what the last write left, the decided rules are written
+   again with no LLM. A failed onboarding is retried after `AIAC_DAM_RETRY_SECONDS`.
+2. **Company step** (`company.py`). Read the company security policy the operator writes in DAM
+   (`GET /internal/sentry/company-policy`) and split it once per version
+   (`aiac.agent.company_policy`) against the operations of the Connections above, the agents, the
+   realm roles and dg's rule catalogue (`company_policy.fetch_dg_catalogue`, dg's API). Role rules go
+   to DAM (`PUT /internal/sentry/company-rules`; a 409 stale version is left to the next loop), data
+   rules to Sentry's data check (`PUT /v1/data-rules`; a newer version it holds is left alone). Each
+   is written again, with no LLM, whenever its holder does not hold it. When dg's catalogue cannot be
+   read or the split fails, DAM and the data check keep the earlier rules.
+
+State (`state.py`): the ConfigMap `AIAC_DAM_STATE_CONFIGMAP` keeps `data.json` (the decided agents)
+and `company.json` (the last split), so a restart decides and splits nothing again.
+
+## Realm roles (#18)
+
+The split's roles come only through aiac's identity-provider layer:
+`aiac.idp.realm_roles.RealmRoles` (`role_names()`), implemented for Keycloak by
+`KeycloakRealmRoles` (a confidential client's service account, `client_credentials`; Keycloak's
+built-in roles left out). The integration holds no Keycloak client of its own.
+
+## The organisation policy (#19)
+
+The Rules Builder decides each agent's tools against the organisation policy given to it in-process
+(`policy_source.policy_text`), so no policy file is read or mounted:
+
+- the built-in description policy (`org_policy.DESCRIPTION_POLICY`): how a description grants and
+  limits tools;
+- then `AIAC_ORG_POLICY`, then the text of `AIAC_ORG_POLICY_FILE` (read on each loop), both empty by
+  default.
+
+A change to it changes every agent's fingerprint, so every agent is onboarded again.
+
+The company security policy in DAM is **not** given to the Rules Builder. It states which people,
+by their realm roles, may make which operations, and which data may go where; the Rules Builder
+decides an agent's tools from the agent alone and reads its policy as "the primary evidence for
+grants and prohibitions" of the focal role. Given "Only testers close an issue", it would take the
+close away from an agent whose description says it closes issues, for every person, so a grant the
+description makes would be lost, and the sentence enforced twice (once without the person, once in
+DAM with them). The company policy is enforced through the split instead, per call, with the
+person. A change to it splits it again and onboards no agent again.
+
+## Run
+
+- Command (aiac-agent image, `PYTHONPATH=/app/src`): `python -u -m aiac.integrations.dam`.
+- Dev tool: `python -m aiac.integrations.dam decide --agent-json A --connection-json C --out D`
+  (one agent on one Connection, no cluster, no DAM; `LLM_*` set; `--org-policy FILE` adds text).
+- It refuses to start (exit 2, log `config-invalid` naming the missing variables) without its
+  required settings.
+
+## Health
+
+`AIAC_DAM_HEALTH_HOST`:`AIAC_DAM_HEALTH_PORT` (default `0.0.0.0:8080`; port `0` turns it off):
+
+- `GET /healthz`: 200 while the process serves. It does not depend on DAM.
+- `GET /readyz`: 200 after the first successful loop (the Agent resources listed and DAM answered a
+  call with a 2xx), 503 before, and 503 once DAM has been unreachable (no answer at all) for
+  `AIAC_DAM_UNREACHABLE_LOOPS` loops running (default 3). The body is JSON: `ready`, `loops`,
+  `unreachable_loops`, `last_success`, and `reason` when not ready.
+
+## Logs
+
+One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integrations.dam`:
+`started`, `config-invalid`, `onboarding`, `onboarded`, `onboarding-failed`, `no-description`,
+`tools-not-read`, `rules-written`, `rules-rewritten`, `rules-rewrite-failed`, `dropped`,
+`company-policy-splitting`, `company-policy-split`, `company-policy-failed`,
+`company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `data-rules-written`,
+`data-rules-stale`, `loop-error`. No token or secret is ever logged.
+
+## Settings
+
+| Env | Meaning | Default |
+|---|---|---|
+| `AIAC_DAM_API_URL` | DAM's internal Sentry API | required |
+| `AIAC_DAM_TOKEN_FILE` / `AIAC_DAM_TOKEN` | the bearer DAM's internal Sentry API takes | required |
+| `AIAC_DAM_DATA_CHECK_URL` | Sentry's data check | `http://127.0.0.1:9191` |
+| `AIAC_DAM_DATA_CHECK_TOKEN_FILE` / `AIAC_DAM_DATA_CHECK_TOKEN` | the bearer the data check takes for data rules | required |
+| `DG_API_URL` | dg's API, for its rule catalogue | `http://data-governance-ui.data-governance:8080` |
+| `DG_API_TOKEN_FILE` / `DG_API_TOKEN` | the bearer dg's API takes | unset |
+| `AIAC_DAM_AGENT_NAMESPACE` | the namespace of DAM's Agent resources | `platform-agents` |
+| `AIAC_DAM_STATE_NAMESPACE` | the namespace of the state ConfigMap | the pod's own, else `sentry-dam` |
+| `AIAC_DAM_STATE_CONFIGMAP` | the state ConfigMap | `mcp-policy-data` |
+| `AIAC_DAM_POLL_SECONDS` | the pause between loops | `5` |
+| `AIAC_DAM_RETRY_SECONDS` | the wait before a failed onboarding is retried | `60` |
+| `AIAC_DAM_HEALTH_HOST` | the health endpoint's address | `0.0.0.0` |
+| `AIAC_DAM_HEALTH_PORT` | the health endpoint's port (`0`: off) | `8080` |
+| `AIAC_DAM_UNREACHABLE_LOOPS` | unreachable loops running before `/readyz` fails | `3` |
+| `AIAC_ORG_POLICY` | more organisation policy text | empty |
+| `AIAC_ORG_POLICY_FILE` | a mounted file of more organisation policy text | unset |
+| `KEYCLOAK_URL` | the Keycloak of the realm roles | required |
+| `KEYCLOAK_REALM` | the realm | `platform` |
+| `KEYCLOAK_CLIENT_ID` | the client whose service account reads the roles | `sentry-policy` |
+| `KEYCLOAK_CLIENT_SECRET_FILE` / `KEYCLOAK_CLIENT_SECRET` | that client's secret | required |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | the LLM, as `aiac.agent.llm` reads it | required |
+| `LLM_REQUEST_TIMEOUT`, `LLM_MAX_RETRIES`, `LLM_RETRY_BACKOFF_MIN`, `LLM_RETRY_BACKOFF_MAX` | the LLM's knobs | aiac's defaults |
+| `LOG_LEVEL` | the log level | `INFO` |
+
+A `*_FILE` name wins over the name without the suffix and is read again on each use.
+
+## Kubernetes permissions
+
+- `get`, `list` on `agents.agent-platform.ai` in `AIAC_DAM_AGENT_NAMESPACE`;
+- `get`, `patch` on the ConfigMap `AIAC_DAM_STATE_CONFIGMAP` in `AIAC_DAM_STATE_NAMESPACE` (it must
+  exist; the deploy creates it empty).
+
+## Tests
+
+`test/unit/integrations/dam/` (unit lane): the onboarding, the company step, the organisation
+policy, the settings, the health endpoint and the loop, against fakes of DAM, the data check, the
+Kubernetes side, the realm roles and dg's catalogue, with the Rules Builder's LLM call stubbed. One
+live-LLM test (`-m llm`) runs the real Rules Builder on the built-in policy.

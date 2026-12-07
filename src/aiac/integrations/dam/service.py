@@ -1,0 +1,93 @@
+"""The DAM integration's loop: onboarding, then the company step, every poll period.
+
+Each loop lists DAM's Agent resources, onboards each agent with Sentry on whose fingerprint changed
+(``onboarding.step``), then keeps the company policy's rules current (``company.company_step``)
+against the Connections those agents hold. A failure of the company step is logged
+(``company-policy-unavailable``) and does not stop the onboarding; any other failure is logged
+(``loop-error``) and the next loop tries again. Each loop's outcome goes to ``Health``.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from aiac.idp.realm_roles import RealmRoles
+
+from . import company, onboarding
+from .clients import DamApi, DataCheckApi
+from .company import DgCatalogue
+from .health import Health
+from .log import log
+from .org_policy import organisation_policy
+from .settings import Settings
+from .state import Agents, ConfigMapState, Kube, StateStore
+
+
+@dataclass
+class Service:
+    """The integration's collaborators and its in-memory state."""
+
+    settings: Settings
+    kube: Agents
+    store: StateStore
+    dam: DamApi
+    data_check: DataCheckApi
+    roles: RealmRoles
+    catalogue: DgCatalogue
+    health: Health
+    agents: dict = field(default_factory=dict)
+    company: dict = field(default_factory=dict)
+    seen: dict = field(default_factory=dict)
+    decide_fn: onboarding.DecideFn = onboarding.decide
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Service:
+        kube = Kube(settings.agent_namespace)
+        store = ConfigMapState(kube, settings.state_namespace, settings.state_configmap)
+        return cls(
+            settings=settings, kube=kube, store=store,
+            dam=DamApi(settings.dam_url, settings.dam_token),
+            data_check=DataCheckApi(settings.data_check_url, settings.data_check_token),
+            roles=settings.realm_roles(),
+            catalogue=DgCatalogue(settings.dg_api_url, settings.dg_api_token),
+            health=Health(settings.unreachable_loops),
+        )
+
+    def load(self) -> None:
+        """The state the last run left in the ConfigMap."""
+        self.agents = self.store.load_data()
+        self.company = self.store.load_company()
+
+    def policy(self) -> str:
+        """The organisation policy the Rules Builder is given, read on each loop."""
+        return organisation_policy(self.settings.org_policy, self.settings.org_policy_file)
+
+    def run_once(self) -> bool:
+        """One loop. Returns whether it succeeded: the Agent resources were listed and DAM answered
+        at least one call with a 2xx. DAM counts as unreachable for the loop when a call to it got no
+        answer and none got one. Records the outcome in ``health``."""
+        self.dam.reset_counts()
+        listed = False
+        try:
+            enforcing = onboarding.step(self.kube, self.store, self.dam, self.agents, self.policy(),
+                                        decide_fn=self.decide_fn, seen=self.seen,
+                                        retry_seconds=self.settings.retry_seconds)
+            listed = True
+            try:
+                connections = [c for agent_id in sorted(self.seen) for c in self.seen[agent_id]]
+                self.company = company.company_step(self.store, self.roles, self.catalogue, self.company,
+                                                    connections, enforcing, self.dam, self.data_check)
+            except Exception as err:  # noqa: BLE001 - DAM, the IdP, dg or the data check: retried next loop
+                log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
+        except Exception as err:  # noqa: BLE001 - keep watching; the next loop retries
+            log("loop-error", error=type(err).__name__, detail=str(err)[:300])
+        unreachable = self.dam.unreachable > 0 and self.dam.answered == 0
+        succeeded = listed and self.dam.succeeded > 0
+        self.health.record(succeeded=succeeded, dam_unreachable=unreachable)
+        return succeeded
+
+    def run_forever(self) -> None:
+        while True:
+            self.run_once()
+            time.sleep(self.settings.poll_seconds)
