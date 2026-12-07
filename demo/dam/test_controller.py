@@ -199,21 +199,20 @@ def test_onboarding_writes_the_rules_to_dam(dam):
     assert put["auth"] == f"Bearer {TOKEN}"
     rules = {(r["tool"], r["operation"]): r for r in put["body"]["rules"]}
     assert set(put["body"]) == {"rules"}
-    assert set(rules) == {("issue_read", None), ("add_issue_comment", None), ("search_issues", None),
-                          *(("issue_write", op) for op in ("assign", "close", "create", "edit", "label", "reopen"))}
+    # An allow for what the description grants; a block only where it states a limit. A tool or
+    # operation it does not name (search_issues, issue_write assign) gets no rule: it follows
+    # the owner's default.
+    assert set(rules) == {("issue_read", None), ("add_issue_comment", None),
+                          ("issue_write", "label"), ("issue_write", "close")}
     assert ("issue_write", None) not in rules
     assert rules[("issue_read", None)]["mode"] == "allow"
     assert rules[("issue_write", "label")]["mode"] == "allow"
     assert rules[("issue_write", "close")]["mode"] == "block"
-    assert rules[("issue_write", "assign")]["mode"] == "block"
-    assert rules[("search_issues", None)]["mode"] == "block"
     assert all(set(r) == {"tool", "operation", "mode", "reason"} for r in rules.values())
 
     # The reasons are the description's own sentences, verbatim.
     assert rules[("issue_write", "close")]["reason"] == "It never closes issues."
     assert rules[("add_issue_comment", None)]["reason"].startswith("It reads and summarizes issues, posts comments")
-    # An operation no limit speaks of is denied for not being the agent's job: that is what it quotes.
-    assert rules[("issue_write", "assign")]["reason"] == WORKBENCH.removesuffix(" It never closes issues.")
     for rule in rules.values():
         assert set(re.split(r"(?<=[.!?])\s+", rule["reason"])) <= description_sentences()
 
@@ -246,9 +245,27 @@ def test_only_the_mcp_host_and_the_tools_dam_lists_are_written(dam):
 
 def test_while_dam_has_not_read_the_tools_the_whole_catalogue_is_decided(dam):
     dam.connections["agent-w"] = [github(tools=None)]
+    state: dict = {}
+    run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
+    (put,) = dam.puts()
+    decided = state["agent-w"]["connections"]["conn-1"]["tools"]
+    assert {n.partition(".")[0] for n in decided} == set(json.loads(CATALOGUE))
+    # Only what the description grants or limits is written; the rest follows the owner's default.
+    assert {r["tool"] for r in put["body"]["rules"]} < set(json.loads(CATALOGUE))
+
+
+def test_a_tool_the_server_added_is_decided_too(dam):
+    dam.connections["agent-w"] = [github(tools=["issue_read", "ui_get"])]
+    state: dict = {}
+    run(dam, FakeKube([cr("agent-w", sentry=True)]), state)
+    assert "ui_get" in state["agent-w"]["connections"]["conn-1"]["tools"]
+
+
+def test_a_tool_the_description_does_not_name_gets_no_rule(dam):
+    dam.connections["agent-w"] = [github(tools=["issue_read", "list_tags", "search_code"])]
     run(dam, FakeKube([cr("agent-w", sentry=True)]), {})
     (put,) = dam.puts()
-    assert len({r["tool"] for r in put["body"]["rules"]}) == len(json.loads(CATALOGUE))
+    assert {r["tool"] for r in put["body"]["rules"]} == {"issue_read"}
 
 
 def test_an_agent_without_sentry_is_not_onboarded(dam, stub_prb):

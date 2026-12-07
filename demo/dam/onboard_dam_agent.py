@@ -152,12 +152,19 @@ def decide(agent: dict, tools: dict, connection: str, host: str) -> dict:
         if rule.effect == RuleEffect.DENY or effect.get(tool) != "deny":
             effect[tool] = "deny" if rule.effect == RuleEffect.DENY else "allow"
 
+    said = sentences(agent["description"])
+    limits = [x for x in said if is_limit(x)]
+
     def entry(name: str) -> dict:
         eff = effect.get(name, "deny")
         basis = "rule" if name in effect else "no rule grants it"
         return {
             "effect": eff,
             "basis": basis,
+            # A deny the description itself states (a limit sentence speaks of the tool), as
+            # opposed to a tool the description simply does not name, which keeps no rule and
+            # follows the owner's default.
+            "limited": eff == "deny" and bool(speaking_of(name, limits)),
             "reason": reason_for(name, eff, basis, agent["description"]),
             "readOnlyHint": tools[name].get("readOnlyHint"),
         }

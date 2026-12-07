@@ -271,6 +271,11 @@ def held_catalogue(tools: dict, connection: dict) -> dict:
     names = None if listed is None else {t["name"] for t in listed}
     dam_ops = connection.get("operations") or {}
     out: dict = {}
+    # A tool the server lists that the catalogue does not know (one the server added since) is
+    # decided from its name and its read-only flag.
+    for t in listed or []:
+        if t["name"] not in tools:
+            out[t["name"]] = {"description": "", "readOnlyHint": bool(t.get("readOnly"))}
     for name, meta in tools.items():
         if names is not None and name not in names:
             continue
@@ -282,10 +287,14 @@ def held_catalogue(tools: dict, connection: dict) -> dict:
 
 
 def tool_rules(decided: dict) -> list[dict]:
-    """The decisions as DAM's tool rules: one per tool, and for a tool with operations one per
-    operation and none for the whole tool."""
+    """The decisions as DAM's tool rules: an allow for each tool or operation the description
+    grants, and a block only where the description itself limits it ("It never closes issues.").
+    A tool or operation the description does not name gets no rule, so it follows the owner's
+    default for its group (an operation, its tool's rule first)."""
     rules = []
     for name, t in sorted(decided["tools"].items()):
+        if t["effect"] != "allow" and not t.get("limited", True):
+            continue
         tool, _, operation = name.partition(".")
         rules.append({"tool": tool, "operation": operation or None,
                       "mode": "allow" if t["effect"] == "allow" else "block", "reason": t["reason"]})
@@ -427,7 +436,8 @@ def onboard(dam: DamApi, agent: dict, connections: list[dict], tools: dict, deci
             skipped=answer.get("skipped") or [])
         out[conn["connection"]] = {
             "name": name, "host": MCP_HOST, "generated_at": decided["generated_at"],
-            "tools": {n: {"effect": t["effect"], "basis": t["basis"], "reason": t["reason"]}
+            "tools": {n: {"effect": t["effect"], "basis": t["basis"], "reason": t["reason"],
+                          "limited": t.get("limited", True)}
                       for n, t in decided["tools"].items()},
         }
     return out
