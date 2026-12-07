@@ -8,7 +8,8 @@ exhaustion) -- never a silent []. An auditor-approved empty selection is a valid
 """
 
 import logging
-from typing import Any, TypedDict, TypeVar, cast
+import re
+from typing import Any, NotRequired, TypedDict, TypeVar, cast
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph import END, START, StateGraph
@@ -39,9 +40,27 @@ class _Selection(BaseModel):
 # mocks keep working byte-identically -- the same reason PolicyRule.effect defaults to ALLOW. A
 # digested policy states every prohibition explicitly per pair, so there is no exclusivity flag and
 # no derived complement (see the PRB spec's "digested input retires exclusivity handling" decision).
+class RuleBasis(BaseModel):
+    """What one rule of a role-focal proposal rests on, in the focal role's own description.
+
+    ``basis``: the description's words, quoted verbatim (one or more whole sentences).
+    ``sentences``: the numbers of those sentences, as the prompt lists them (1-based); the fallback
+    when a quote is not verbatim. ``limit``: the description itself explicitly forbids the action
+    ("never", "doesn't") -- false for a grant, and for a prohibition only the scenario policy states.
+    Every field but the name defaults, so a partial answer still parses."""
+
+    scope_name: str
+    basis: list[str] = []
+    sentences: list[int] = []
+    limit: bool = False
+
+
 class RoleSelection(_Selection):
     granted_scope_names: list[str]
     denied_scope_names: list[str] = []  # explicit prohibitions about the focal role
+    # One entry per granted or denied scope (#14). Defaults to empty so a model, mock or producer
+    # that does not return it parses unchanged; a rule without an entry carries no basis.
+    rule_bases: list[RuleBasis] = []
 
 
 class ScopeSelection(_Selection):
@@ -121,6 +140,7 @@ class _PRBWorking(TypedDict):
     audit_feedback: str | None
     retry_count: int
     rules: list[PolicyRule]
+    rule_bases: NotRequired[list[RuleBasis]]  # role-focal only; the last proposal's
 
 
 class RoleRulesState(_PRBWorking):
@@ -189,11 +209,14 @@ def _propose(
         state["policy_text"], focal, candidates, contract, state["audit_feedback"], direction=direction
     )
     sel = _structured_call(schema, msgs)
-    return {
+    out: dict[str, Any] = {
         "selected_names": list(getattr(sel, names_field)),
         "denied_names": list(getattr(sel, denied_names_field)),
         "reasoning": sel.reasoning,
     }
+    if isinstance(sel, RoleSelection):
+        out["rule_bases"] = list(sel.rule_bases)
+    return out
 
 
 def _precheck(state: _PRBWorking, *, candidate_names: set[str]) -> dict[str, Any]:
@@ -279,6 +302,67 @@ _ROLE_CONTRACT = (
     "Return granted_scope_names (subset of candidate scope names), denied_scope_names (explicit "
     "prohibitions, subset of candidates) + reasoning."
 )
+
+# The per-rule basis contract (#14), appended to the role-focal proposer's contract after the focal
+# description's numbered sentences. The model -- not a word match downstream -- says which of the
+# description's sentences each rule rests on and whether the description itself forbids the action.
+_ROLE_BASIS_CONTRACT = (
+    "Also return rule_bases: one entry for EVERY name in granted_scope_names and denied_scope_names, "
+    "with scope_name (that name); basis (the sentence or sentences of the FOCAL ROLE's description "
+    "the rule rests on, copied VERBATIM, character for character -- whole sentences, never a "
+    "paraphrase, never words from the policy or a candidate's description; empty when the rule rests "
+    "only on the scenario policy); sentences (the numbers of those sentences in the list above); and "
+    "limit. limit is true ONLY for a denied name the focal role's OWN description explicitly forbids "
+    "('never', 'does not', 'doesn't', 'must not'); it is false for every granted name, and for a "
+    "prohibition only the scenario policy states. A limit covers exactly the operations it names, "
+    "judged against each candidate's own description: a description that says the role never CHANGES "
+    "something limits the candidates that change it, never one that only reads it (e.g. 'never "
+    "relabels issues' limits a candidate that sets or changes labels, not one that only gets or "
+    "lists labels). A candidate the description neither grants nor forbids is in neither list."
+)
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _description_sentences(description: str | None) -> list[str]:
+    """The description's sentences, whitespace collapsed, in order: what the prompt numbers and what
+    a basis named by number resolves to."""
+    text = " ".join((description or "").split())
+    return [x for x in _SENTENCE_END.split(text) if x.strip(" .!?")]
+
+
+def _role_contract(role: Role) -> str:
+    """The role-focal proposer's contract: the names, plus a basis per rule over the focal role's
+    numbered description sentences."""
+    numbered = "\n".join(f"{i}. {x}" for i, x in enumerate(_description_sentences(role.description), 1))
+    return (
+        f"{_ROLE_CONTRACT}\n\nFOCAL ROLE DESCRIPTION SENTENCES:\n{numbered or '(none)'}\n\n{_ROLE_BASIS_CONTRACT}"
+    )
+
+
+def _ground_basis(description: str | None, rb: RuleBasis | None, effect: RuleEffect) -> dict[str, Any]:
+    """A rule's basis fields, checked against the focal role's description: the model's quote when
+    every part of it is verbatim (whitespace aside); else the sentences it numbered; else the whole
+    description -- marked by ``basis_source``, never a paraphrase. ``limit`` holds only for a DENY.
+    No entry (an older answer, or a scenario-policy-only rule with nothing quoted) leaves the
+    defaults."""
+    text = " ".join((description or "").split())
+    if rb is None or not text:
+        return {}
+    limit = rb.limit and effect == RuleEffect.DENY
+    quotes = [" ".join(q.split()) for q in rb.basis]
+    quotes = [q for q in quotes if q]
+    if quotes and all(q in text for q in quotes):
+        return {"basis": " ".join(quotes), "basis_source": "quoted", "limit": limit}
+    if not quotes and not rb.sentences:
+        return {"limit": limit}  # the rule rests on the scenario policy alone
+    said = _description_sentences(text)
+    named = [said[i - 1] for i in dict.fromkeys(rb.sentences) if 1 <= i <= len(said)]
+    if quotes:
+        logger.warning("PRB basis for %s is not verbatim in the description; replaced", rb.scope_name)
+    if named:
+        return {"basis": " ".join(named), "basis_source": "sentence", "limit": limit}
+    return {"basis": text, "basis_source": "description", "limit": limit}
 _SCOPE_CONTRACT = (
     "Return roles_with_access_names (subset of candidate role names), roles_denied_access_names "
     "(explicit prohibitions, subset of candidates) + reasoning."
@@ -352,7 +436,7 @@ def build_role_graph():
             s,
             focal=_role_focal(s["role"]),
             candidates=_scope_cands(s["scopes"]),
-            contract=_ROLE_CONTRACT,
+            contract=_role_contract(s["role"]),
             direction=_ROLE_DIRECTION,
             schema=RoleSelection,
             names_field="granted_scope_names",
@@ -366,11 +450,15 @@ def build_role_graph():
         return _audit(s, focal=_role_focal(s["role"]), candidates=_scope_cands(s["scopes"]), direction=_ROLE_DIRECTION)
 
     def build(s: RoleRulesState) -> dict[str, Any]:
+        bases = {rb.scope_name: rb for rb in s.get("rule_bases") or []}
+        description = s["role"].description
         rules = _assemble_rules(
             s["scopes"],
             s["selected_names"],
             s["denied_names"],
-            lambda sc, effect: PolicyRule(role=s["role"], scope=sc, effect=effect),
+            lambda sc, effect: PolicyRule(
+                role=s["role"], scope=sc, effect=effect, **_ground_basis(description, bases.get(sc.name), effect)
+            ),
         )
         return {"rules": rules}
 
@@ -427,6 +515,7 @@ def build_role_rules(role: Role, scopes: list[Scope]) -> list[PolicyRule]:
         "audit_feedback": None,
         "retry_count": 0,
         "rules": [],
+        "rule_bases": [],
     }
     return ROLE_GRAPH.invoke(state)["rules"]
 
