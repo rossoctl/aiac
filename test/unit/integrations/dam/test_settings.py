@@ -10,7 +10,7 @@ NAMES = list(ENV) + [
     "AIAC_DAM_STATE_NAMESPACE", "AIAC_DAM_STATE_CONFIGMAP", "AIAC_DAM_POLL_SECONDS", "AIAC_DAM_RETRY_SECONDS",
     "AIAC_DAM_HEALTH_HOST", "AIAC_DAM_HEALTH_PORT", "AIAC_DAM_UNREACHABLE_LOOPS", "AIAC_ORG_POLICY",
     "AIAC_ORG_POLICY_FILE", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET_FILE", "DG_API_URL",
-    "DG_API_TOKEN", "DG_API_TOKEN_FILE", "DG_RULE_SCHEMA", "DG_ENTITY_TYPES",
+    "DG_API_TOKEN", "DG_API_TOKEN_FILE", "DG_RULE_SCHEMA", "DG_ENTITY_TYPES", "AIAC_DAM_DESTINATION_TYPES",
 ]
 
 
@@ -24,6 +24,7 @@ def test_the_defaults(monkeypatch, tmp_path):
     s = Settings.from_env(sa_namespace=tmp_path / "none")
     assert (s.agent_namespace, s.state_namespace, s.state_configmap) == (
         "platform-agents", "sentry-dam", "mcp-policy-data")
+    assert s.destination_types == ""
     assert (s.poll_seconds, s.retry_seconds, s.health_host, s.health_port, s.unreachable_loops) == (
         5.0, 60.0, "0.0.0.0", 8080, 3)
     assert (s.org_policy, s.org_policy_file) == ("", "")
@@ -88,3 +89,11 @@ def test_the_realm_roles_come_from_the_idp_layer(monkeypatch, tmp_path):
     assert isinstance(roles, KeycloakRealmRoles) and isinstance(roles, RealmRoles)
     assert (roles.url, roles.realm, roles.client_id) == ("http://keycloak.invalid", "dam", "sentry")
 
+
+def test_the_destination_types_are_checked(monkeypatch, tmp_path):
+    clear(monkeypatch)
+    set_env(monkeypatch, AIAC_DAM_DESTINATION_TYPES='{"templates": {"github-app": "github"}}')
+    assert Settings.from_env(sa_namespace=tmp_path / "none").problems() == []
+    set_env(monkeypatch, AIAC_DAM_DESTINATION_TYPES='{"hosts": ["github.com"]}')
+    (problem,) = Settings.from_env(sa_namespace=tmp_path / "none").problems()
+    assert problem.startswith("AIAC_DAM_DESTINATION_TYPES is not valid")

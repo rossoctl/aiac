@@ -1,11 +1,13 @@
-"""The DAM integration's loop: onboarding, then the company step, then the agent policy step, every
-poll period.
+"""The DAM integration's loop: onboarding, then the destinations, then the company step, then the
+agent policy step, every poll period.
 
 Each loop lists DAM's Agent resources, onboards each agent with Sentry on whose fingerprint changed
-(``onboarding.step``), then keeps the company policy's rules current (``company.company_step``)
-against the Connections those agents hold, then each of those agents' own policy's rules
-(``agent_policy.agent_policy_step``). A failure of the company step is logged
-(``company-policy-unavailable``) and stops none of the other steps; the agent policy step isolates each agent's failure (``agent-policy-failed``); any other
+(``onboarding.step``), then keeps dg's destination catalogue current with the hosts of the
+Connections those agents hold (``destinations.sync``), then the company policy's rules
+(``company.company_step``) against those Connections, then each of those agents' own policy's
+rules (``agent_policy.agent_policy_step``). A failure of the destinations or of the company step is
+logged (``destinations-unavailable``, ``company-policy-unavailable``) and stops none of the other
+steps; the agent policy step isolates each agent's failure (``agent-policy-failed``); any other
 failure is logged (``loop-error``) and the next loop tries again. The realm roles are read at most once a loop, shared
 by both steps. Each loop's outcome goes to ``Health``.
 """
@@ -17,7 +19,7 @@ from dataclasses import dataclass, field
 
 from aiac.idp.realm_roles import RealmRoles
 
-from . import agent_policy, company, onboarding
+from . import agent_policy, company, destinations, onboarding
 from .clients import DamApi, DgApi
 from .company import DgCatalogue
 from .health import Health
@@ -102,6 +104,11 @@ class Service:
                                         retry_seconds=self.settings.retry_seconds)
             listed = True
             roles = LoopRoles(self.roles)
+            try:
+                destinations.sync(self.dg, enforcing, self.seen,
+                                  destinations.DestinationTypes.parse(self.settings.destination_types))
+            except Exception as err:  # noqa: BLE001 - dg unreachable or refusing: retried next loop
+                log("destinations-unavailable", error=type(err).__name__, detail=str(err)[:300])
             try:
                 connections = [c for agent_id in sorted(self.seen) for c in self.seen[agent_id]]
                 self.company = company.company_step(self.store, roles, self.catalogue, self.company,

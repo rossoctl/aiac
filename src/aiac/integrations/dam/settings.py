@@ -6,8 +6,12 @@ DAM and the data check:
   agent policies and their rules). Required.
 - ``AIAC_DAM_TOKEN_FILE`` / ``AIAC_DAM_TOKEN``: the bearer DAM's internal Sentry API takes. Required.
 - ``DG_API_URL``: data governance's API (dg), which takes the data rules of each policy version
-  (``PUT /risk/rules/written/...``), and whose rule catalogue (``GET /risk/rules``) the split reads.
+  (``PUT /risk/rules/written/...``) and the destination catalogue's entries of DAM's Connections
+  (``PUT /risk/destinations/dam``), and whose rule catalogue (``GET /risk/rules``) the split reads.
   Default ``http://data-governance-ui.data-governance:8080``.
+- ``AIAC_DAM_DESTINATION_TYPES``: what type of destination each Connection's host is, for dg's
+  destination catalogue: ``{"templates": {<Template id>: <type>}, "hosts": {<domain>: <type>}}``
+  (``destinations.DestinationTypes``). Empty: every host is of no known type.
 - ``DG_API_TOKEN_FILE`` / ``DG_API_TOKEN``: the bearer dg's API takes, when it takes one. Unset.
 - ``DG_RULE_SCHEMA``: dg's rule schema (``policy.schema.json``), whose fields and enums the data
   rules are written in: a path or an ``http(s)://`` URL. Default ``<DG_API_URL>/risk/rules/schema``.
@@ -71,6 +75,8 @@ from aiac.idp.realm_roles import KeycloakRealmRoles
 from aiac.shared.env import env_num
 from aiac.shared.secrets import Secret, secret_from_env
 
+from .destinations import DestinationTypes
+
 _SA_NAMESPACE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
@@ -100,6 +106,7 @@ class Settings:
     dg_api_token: Secret
     dg_rule_schema: str
     dg_entity_types: str
+    destination_types: str
     health_host: str
     health_port: int
     unreachable_loops: int
@@ -126,6 +133,7 @@ class Settings:
             dg_api_token=secret_from_env("DG_API_TOKEN"),
             dg_rule_schema=_env("DG_RULE_SCHEMA", f"{dg_api_url}/risk/rules/schema"),
             dg_entity_types=_env("DG_ENTITY_TYPES", f"{dg_api_url}/risk/rules/entity-types"),
+            destination_types=os.environ.get("AIAC_DAM_DESTINATION_TYPES", "").strip(),
             health_host=_env("AIAC_DAM_HEALTH_HOST", "0.0.0.0"),
             health_port=env_num("AIAC_DAM_HEALTH_PORT", 8080, int, minimum=0),
             unreachable_loops=env_num("AIAC_DAM_UNREACHABLE_LOOPS", 3, int, minimum=1),
@@ -149,6 +157,10 @@ class Settings:
             out.append("KEYCLOAK_URL is not set")
         if not self.keycloak_client_secret.is_set:
             out.append("KEYCLOAK_CLIENT_SECRET_FILE or KEYCLOAK_CLIENT_SECRET is not set")
+        try:
+            DestinationTypes.parse(self.destination_types)
+        except ValueError as err:
+            out.append(f"AIAC_DAM_DESTINATION_TYPES is not valid: {err}")
         if not self.llm.base_url:
             out.append("LLM_BASE_URL is not set")
         if not self.llm.model:
@@ -165,6 +177,7 @@ class Settings:
             "poll_seconds": self.poll_seconds, "retry_seconds": self.retry_seconds,
             "dg_api_url": self.dg_api_url, "dg_api_token": self.dg_api_token.source,
             "dg_rule_schema": self.dg_rule_schema, "dg_entity_types": self.dg_entity_types,
+            "destination_types": self.destination_types or None,
             "health": f"{self.health_host}:{self.health_port}",
             "unreachable_loops": self.unreachable_loops, "org_policy_chars": len(self.org_policy),
             "org_policy_file": self.org_policy_file or None, "keycloak_url": self.keycloak_url,

@@ -23,6 +23,7 @@ def test_a_loop_onboards_then_keeps_the_company_rules(monkeypatch, dam, dg, stub
     assert [p["path"] for p in dam.puts()] == ["/internal/sentry/agents/agent-w/connections/conn-1/tool-rules",
                                                "/internal/sentry/company-rules"]
     assert dg.organisation["rules"] == [] and dg.organisation["policy"]["version"] == "1"
+    assert [e["host_pattern"] for e in dg.of("dam")] == ["api.githubcopilot.com"]
     assert svc.roles.calls == 1
 
     # A restart: the state comes back from the store; nothing is decided or split again.

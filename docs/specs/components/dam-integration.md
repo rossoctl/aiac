@@ -79,6 +79,17 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
      one.
 
    The realm roles are read at most once a loop, shared by the company and agent policy steps.
+4. **Destinations** (`destinations.py`, s-and-p-team/dam#31), before the company step. dg's
+   destination catalogue gets one entry for each host the MCP Connections of the agents with Sentry
+   on call (DAM's tool-rules read: each Connection's `host` and `template`), all as one source,
+   `PUT /risk/destinations/dam`, which replaces the source's entries, so a host no Connection calls
+   any more loses its entry. Each entry is external and `UNTRUSTED_EXTERNAL`; its type comes from
+   the Connection's Template id, else from the domain the host is under, from the two tables of
+   `AIAC_DAM_DESTINATION_TYPES` (configuration: aiac names no host or Template), else `unknown`. A
+   host inside the cluster gets no entry. Operator entries are never written; dg's own rule puts
+   them first. The write waits until every agent with Sentry on has had its Connections read, and is
+   sent only when dg does not hold it; a failure is logged (`destinations-unavailable`) and stops no
+   other step.
 
 ### Grant and restrict
 
@@ -154,7 +165,7 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 `tools-not-read`, `rules-written`, `rules-rewritten`, `rules-rewrite-failed`, `dropped`,
 `company-policy-splitting`, `company-policy-split`, `company-policy-failed`,
 `company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `dg-rules-written`,
-`dg-rules-refused`, `dg-rules-not-published`,
+`dg-rules-refused`, `dg-rules-not-published`, `destinations-written`, `destinations-unavailable`,
 `agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
 `agent-policy-rules-stale`, `agent-policy-failed`, `agent-policies-unavailable`, `loop-error`. Each `agent-*` event carries the
 `agent` id; `company-policy-split` and `agent-policy-split` carry `role_rules`, `data_rules`,
@@ -166,10 +177,11 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 |---|---|---|
 | `AIAC_DAM_API_URL` | DAM's internal Sentry API | required |
 | `AIAC_DAM_TOKEN_FILE` / `AIAC_DAM_TOKEN` | the bearer DAM's internal Sentry API takes | required |
-| `DG_API_URL` | dg's API: the data rules' writes, the rule catalogue | `http://data-governance-ui.data-governance:8080` |
+| `DG_API_URL` | dg's API: the data rules' writes, the destination catalogue, the rule catalogue | `http://data-governance-ui.data-governance:8080` |
 | `DG_API_TOKEN_FILE` / `DG_API_TOKEN` | the bearer dg's API takes | unset |
 | `DG_RULE_SCHEMA` | dg's rule schema (`policy.schema.json`): a path or an `http(s)://` URL | `<DG_API_URL>/risk/rules/schema` |
 | `DG_ENTITY_TYPES` | dg's entity list: a path or a URL | `<DG_API_URL>/risk/rules/entity-types` |
+| `AIAC_DAM_DESTINATION_TYPES` | the destination type of a Connection's host: `{"templates": {id: type}, "hosts": {domain: type}}` | empty: no type |
 | `AIAC_DAM_AGENT_NAMESPACE` | the namespace of DAM's Agent resources | `platform-agents` |
 | `AIAC_DAM_STATE_NAMESPACE` | the namespace of the state ConfigMap | the pod's own, else `sentry-dam` |
 | `AIAC_DAM_STATE_CONFIGMAP` | the state ConfigMap | `mcp-policy-data` |
@@ -201,7 +213,8 @@ A `*_FILE` name wins over the name without the suffix and is read again on each 
 `test/unit/integrations/dam/` (unit lane): the onboarding, the company step, the agent policy step
 (`test_agent_policy.py`: scoping, kinds, version 0, re-split on change only, rewrite with no LLM,
 409, per-agent failure), the organisation policy, the settings, the health endpoint and the loop,
-against fakes of DAM, dg's API (its written rules), the Kubernetes side, the realm roles and dg's catalogue, with
+and the destinations (`test_destinations.py`), against fakes of DAM, dg's API (its written rules
+and its destination catalogue), the Kubernetes side, the realm roles and dg's catalogue, with
 the Rules Builder's LLM call stubbed and a fake LLM at the split's seam. The split's own tests
 (`test/unit/agent/company_policy/test_split.py`) cover the kind and its refusal; its live-LLM test
 (`-m llm`) checks "Only testers close an issue" is a restrict and "Developers and testers may ...
