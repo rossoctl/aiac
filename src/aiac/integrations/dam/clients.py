@@ -96,20 +96,41 @@ class DamApi(JsonApi):
         DAM answers 409 (stale-version) when the policy is no longer at that version."""
         return self._call("PUT", "/internal/sentry/company-rules", {"version": version, "rules": rules})
 
+    def agent_policy(self, agent_id: str) -> dict:
+        """One Agent's policy, written by its owner in DAM: {agentId, text, version, rulesVersion,
+        rules}, where rules are the agent policy rules DAM holds now, of version rulesVersion. Before
+        the owner saves one, text is "" and version 0. 404 for an Agent DAM does not hold, 409
+        (sentry-off) when Sentry is off for it."""
+        return self._call("GET", f"/internal/sentry/agents/{urllib.parse.quote(agent_id, safe='')}/policy")
+
+    def put_agent_policy_rules(self, agent_id: str, version: int, rules: list[dict]) -> dict:
+        """Replace one Agent's policy rules with those of one version of its policy: {version,
+        written}. DAM answers 409 (stale-version) when the Agent's policy has a newer version."""
+        path = f"/internal/sentry/agents/{urllib.parse.quote(agent_id, safe='')}/policy-rules"
+        return self._call("PUT", path, {"version": version, "rules": rules})
+
 
 class DataCheckApi(JsonApi):
-    """Sentry's data check: the company security policy's data rules it holds."""
+    """Sentry's data check: the data rules it holds, the company security policy's
+    (``/v1/data-rules``) and each Agent's policy's (``/v1/data-rules/agents/{id}``)."""
 
-    def data_rules(self) -> dict | None:
-        """{version, rules} as the data check holds them, or None when it holds none yet."""
+    @staticmethod
+    def _path(agent_id: str | None) -> str:
+        if agent_id is None:
+            return "/v1/data-rules"
+        return f"/v1/data-rules/agents/{urllib.parse.quote(agent_id, safe='')}"
+
+    def data_rules(self, agent_id: str | None = None) -> dict | None:
+        """{version, rules} as the data check holds them, the company's or, with ``agent_id``, that
+        Agent's; None when it holds none yet."""
         try:
-            return self._call("GET", "/v1/data-rules")
+            return self._call("GET", self._path(agent_id))
         except DamError as err:
             if err.status == 404:
                 return None
             raise
 
-    def put_data_rules(self, version: int, rules: list[dict]) -> dict:
-        """Replace the data rules with those of one policy version: {version, rules}. 409 when the
-        data check holds a newer version."""
-        return self._call("PUT", "/v1/data-rules", {"version": version, "rules": rules})
+    def put_data_rules(self, version: int, rules: list[dict], agent_id: str | None = None) -> dict:
+        """Replace the data rules, the company's or, with ``agent_id``, that Agent's, with those of
+        one policy version: {version, rules}. 409 when the data check holds a newer version."""
+        return self._call("PUT", self._path(agent_id), {"version": version, "rules": rules})

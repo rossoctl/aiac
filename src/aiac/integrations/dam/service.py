@@ -1,10 +1,14 @@
-"""The DAM integration's loop: onboarding, then the company step, every poll period.
+"""The DAM integration's loop: onboarding, then the company step, then the agent policy step, every
+poll period.
 
 Each loop lists DAM's Agent resources, onboards each agent with Sentry on whose fingerprint changed
 (``onboarding.step``), then keeps the company policy's rules current (``company.company_step``)
-against the Connections those agents hold. A failure of the company step is logged
-(``company-policy-unavailable``) and does not stop the onboarding; any other failure is logged
-(``loop-error``) and the next loop tries again. Each loop's outcome goes to ``Health``.
+against the Connections those agents hold, then each of those agents' own policy's rules
+(``agent_policy.agent_policy_step``). A failure of the company step is logged
+(``company-policy-unavailable``) and stops neither the onboarding nor the agent policies; the agent
+policy step isolates each agent's failure (``agent-policy-failed``); any other failure is logged
+(``loop-error``) and the next loop tries again. The realm roles are read at most once a loop, shared
+by both steps. Each loop's outcome goes to ``Health``.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from dataclasses import dataclass, field
 
 from aiac.idp.realm_roles import RealmRoles
 
-from . import company, onboarding
+from . import agent_policy, company, onboarding
 from .clients import DamApi, DataCheckApi
 from .company import DgCatalogue
 from .health import Health
@@ -22,6 +26,27 @@ from .log import log
 from .org_policy import organisation_policy
 from .settings import Settings
 from .state import Agents, ConfigMapState, Kube, StateStore
+
+
+class LoopRoles:
+    """The realm roles, read at most once a loop: the first ``role_names()`` asks the provider, the
+    rest of the loop gets its answer (or its failure) again."""
+
+    def __init__(self, roles: RealmRoles) -> None:
+        self.roles = roles
+        self._answer: list[str] | None = None
+        self._error: Exception | None = None
+
+    def role_names(self) -> list[str]:
+        if self._error is not None:
+            raise self._error
+        if self._answer is None:
+            try:
+                self._answer = list(self.roles.role_names())
+            except Exception as err:
+                self._error = err
+                raise
+        return list(self._answer)
 
 
 @dataclass
@@ -38,6 +63,7 @@ class Service:
     health: Health
     agents: dict = field(default_factory=dict)
     company: dict = field(default_factory=dict)
+    agent_policies: dict = field(default_factory=dict)
     seen: dict = field(default_factory=dict)
     decide_fn: onboarding.DecideFn = onboarding.decide
 
@@ -58,6 +84,7 @@ class Service:
         """The state the last run left in the ConfigMap."""
         self.agents = self.store.load_data()
         self.company = self.store.load_company()
+        self.agent_policies = self.store.load_agent_policies()
 
     def policy(self) -> str:
         """The organisation policy the Rules Builder is given, read on each loop."""
@@ -74,12 +101,19 @@ class Service:
                                         decide_fn=self.decide_fn, seen=self.seen,
                                         retry_seconds=self.settings.retry_seconds)
             listed = True
+            roles = LoopRoles(self.roles)
             try:
                 connections = [c for agent_id in sorted(self.seen) for c in self.seen[agent_id]]
-                self.company = company.company_step(self.store, self.roles, self.catalogue, self.company,
+                self.company = company.company_step(self.store, roles, self.catalogue, self.company,
                                                     connections, enforcing, self.dam, self.data_check)
             except Exception as err:  # noqa: BLE001 - DAM, the IdP, dg or the data check: retried next loop
                 log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
+            try:
+                agent_policy.agent_policy_step(self.store, roles, self.catalogue, self.agent_policies, enforcing,
+                                               self.seen, self.dam, self.data_check,
+                                               retry_seconds=self.settings.retry_seconds)
+            except Exception as err:  # noqa: BLE001 - the state store: retried next loop
+                log("agent-policies-unavailable", error=type(err).__name__, detail=str(err)[:300])
         except Exception as err:  # noqa: BLE001 - keep watching; the next loop retries
             log("loop-error", error=type(err).__name__, detail=str(err)[:300])
         unreachable = self.dam.unreachable > 0 and self.dam.answered == 0

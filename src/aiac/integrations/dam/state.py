@@ -8,7 +8,9 @@ ConfigMap, so a restart neither onboards again nor splits the same company polic
 - ``data.json``: ``{"dam": {"agents": {...}}}``, each agent that was decided, with its fingerprint,
   its Connections' decided tools and what DAM held after the last write;
 - ``company.json``: the last split of the company policy, with its version and the hash of what it
-  was split from.
+  was split from;
+- ``agent-policies.json``: for each Agent with Sentry on, the last split of its policy, with its
+  version and the hash of what it was split from (and, after a failed split, when it failed).
 
 Standard library only.
 """
@@ -35,6 +37,8 @@ class StateStore(Protocol):
     def save_data(self, agents: dict) -> None: ...
 
     def save_company(self, company: dict) -> None: ...
+
+    def save_agent_policies(self, policies: dict) -> None: ...
 
 
 class Kube:
@@ -98,6 +102,13 @@ class ConfigMapState:
 
     def save_company(self, company: dict) -> None:
         self._patch({"company.json": json.dumps(company, indent=1, sort_keys=True)})
+
+    def load_agent_policies(self) -> dict:
+        """The last split of each Agent's policy, by Agent id."""
+        return json.loads(self._data().get("agent-policies.json") or "{}")
+
+    def save_agent_policies(self, policies: dict) -> None:
+        self._patch({"agent-policies.json": json.dumps(policies, indent=1, sort_keys=True)})
 
     def _patch(self, data: dict) -> None:
         self.kube.call("PATCH", self.path, {"data": data}, content_type="application/merge-patch+json")

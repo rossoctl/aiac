@@ -2,8 +2,8 @@
 
 DAM and the data check:
 
-- ``AIAC_DAM_API_URL``: DAM's internal Sentry API (tool rules, company policy, company rules).
-  Required.
+- ``AIAC_DAM_API_URL``: DAM's internal Sentry API (tool rules, company policy, company rules,
+  agent policies and their rules). Required.
 - ``AIAC_DAM_TOKEN_FILE`` / ``AIAC_DAM_TOKEN``: the bearer DAM's internal Sentry API takes. Required.
 - ``AIAC_DAM_DATA_CHECK_URL``: Sentry's data check, which takes the data rules.
   Default ``http://127.0.0.1:9191`` (its container, in the same pod).
@@ -24,7 +24,8 @@ Kubernetes:
 The loop and its health:
 
 - ``AIAC_DAM_POLL_SECONDS``: the pause between two loops. Default ``5``.
-- ``AIAC_DAM_RETRY_SECONDS``: how long a failed onboarding waits before it is tried again.
+- ``AIAC_DAM_RETRY_SECONDS``: how long a failed onboarding, or a failed agent policy split, waits
+  before it is tried again.
   Default ``60``.
 - ``AIAC_DAM_HEALTH_HOST``: the address the health endpoint listens on. Default ``0.0.0.0``.
 - ``AIAC_DAM_HEALTH_PORT``: the port of ``/healthz`` and ``/readyz``; ``0`` turns the endpoint off.

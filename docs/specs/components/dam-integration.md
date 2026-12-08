@@ -27,13 +27,57 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
    (`GET /internal/sentry/company-policy`) and split it once per version
    (`aiac.agent.company_policy`) against the operations of the Connections above, the agents, the
    realm roles and dg's rule catalogue (`company_policy.fetch_dg_catalogue`, dg's API). Role rules go
-   to DAM (`PUT /internal/sentry/company-rules`; a 409 stale version is left to the next loop), data
-   rules to Sentry's data check (`PUT /v1/data-rules`; a newer version it holds is left alone). Each
-   is written again, with no LLM, whenever its holder does not hold it. When dg's catalogue cannot be
-   read or the split fails, DAM and the data check keep the earlier rules.
+   to DAM (`PUT /internal/sentry/company-rules`, each with its `kind`; a 409 stale version is left to
+   the next loop), data rules to Sentry's data check (`PUT /v1/data-rules`; a newer version it holds
+   is left alone). Each is written again, with no LLM, whenever its holder does not hold it (a rule
+   DAM holds with no kind counts as not held). When dg's catalogue cannot be read or the split fails,
+   DAM and the data check keep the earlier rules.
+3. **Agent policy step** (`agent_policy.py`, s-and-p-team/dam#27). For each agent with Sentry on,
+   read the policy its owner writes in DAM (`GET /internal/sentry/agents/{id}/policy`:
+   `{agentId, text, version, rulesVersion, rules}`) and split it with the same component, scoped to
+   that one agent: its operations are its own Connections' tools and operations, and the only agent
+   it is given is itself, so a rule naming any other agent, or another agent's operation, is
+   unmatched.
+   - Its access rules go to DAM (`PUT /internal/sentry/agents/{id}/policy-rules`,
+     `{version, rules: [{text, kind, operations: [{host, tool, operation}], roles}]}`; no `agents`:
+     the endpoint scopes them; no operations listed means every operation of the agent). A 409
+     stale version is left to the next loop.
+   - Its data rules go to the data check (`PUT /v1/data-rules/agents/{id}`, `{version, rules}`),
+     which checks that agent's calls against them beside the company's.
+   - Version 0 (no policy saved yet): nothing is written to DAM; the data check gets that agent's
+     empty data rules (`{version: 0, rules: []}`). An empty policy is split with no LLM call and
+     no dg read.
+   - It is split again only when its text or version, the agent's tools and operations, the realm
+     roles, the agent's name and description (which the split is given) or the split's code change.
+     Each holder is written again, with no LLM, whenever it does not hold the split's rules.
+   - Fail closed per agent: when one agent's policy cannot be read or split (DAM refusing, dg's
+     catalogue unreadable, the LLM failing), DAM and the data check keep that agent's earlier rules,
+     and a failed split is tried again after `AIAC_DAM_RETRY_SECONDS`. One agent's failure stops
+     neither the other agents nor the company step, and a failing company step does not stop this
+     one.
 
-State (`state.py`): the ConfigMap `AIAC_DAM_STATE_CONFIGMAP` keeps `data.json` (the decided agents)
-and `company.json` (the last split), so a restart decides and splits nothing again.
+   The realm roles are read at most once a loop, shared by the company and agent policy steps.
+
+### Grant and restrict
+
+Every access rule a split gives, from the company policy or an agent's, has a `kind`, read from its
+own clause by the split's LLM pass (the structured output's `RoleRule.kind`):
+
+- `grant`: the clause lets people with its roles do something ("may", "can"): "Developers and
+  testers may read issues, comment on them and label them".
+- `restrict`: the clause limits something to people with its roles ("only", "used by ... only"):
+  "Only testers close an issue", "the QA sign-off agent is used by testers only".
+- Any other answer (`unclear`, a missing kind, another word) is refused, never guessed: the rule is
+  dropped and reported in the split's `unmatched` as `kind unclear: <clause>` (`classified`, and
+  again in `checked`). A rule's text is still the verbatim clause (`quoted`, one retry, then
+  `not quoted verbatim: <text>`); the kind is checked after it, with no retry.
+
+DAM decides the call from both kinds (DAM's `docs/plans/agent-policy.md`); aiac only classifies.
+
+State (`state.py`): the ConfigMap `AIAC_DAM_STATE_CONFIGMAP` keeps `data.json` (the decided agents),
+`company.json` (the last company split) and `agent-policies.json` (each agent's last policy split,
+with its version and what it was split from, and when a split last failed), so a restart decides and
+splits nothing again. An agent deleted or turned off is dropped from it.
 
 ## Realm roles (#18)
 
@@ -88,7 +132,10 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 `tools-not-read`, `rules-written`, `rules-rewritten`, `rules-rewrite-failed`, `dropped`,
 `company-policy-splitting`, `company-policy-split`, `company-policy-failed`,
 `company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `data-rules-written`,
-`data-rules-stale`, `loop-error`. No token or secret is ever logged.
+`data-rules-stale`, `agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
+`agent-policy-rules-stale`, `agent-data-rules-written`, `agent-data-rules-stale`,
+`agent-policy-failed`, `agent-policies-unavailable`, `loop-error`. Each `agent-*` event carries the
+`agent` id; `agent-policy-split` carries `role_rules`, `data_rules` and `unmatched`. No token or secret is ever logged.
 
 ## Settings
 
@@ -104,7 +151,7 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 | `AIAC_DAM_STATE_NAMESPACE` | the namespace of the state ConfigMap | the pod's own, else `sentry-dam` |
 | `AIAC_DAM_STATE_CONFIGMAP` | the state ConfigMap | `mcp-policy-data` |
 | `AIAC_DAM_POLL_SECONDS` | the pause between loops | `5` |
-| `AIAC_DAM_RETRY_SECONDS` | the wait before a failed onboarding is retried | `60` |
+| `AIAC_DAM_RETRY_SECONDS` | the wait before a failed onboarding, or a failed agent policy split, is retried | `60` |
 | `AIAC_DAM_HEALTH_HOST` | the health endpoint's address | `0.0.0.0` |
 | `AIAC_DAM_HEALTH_PORT` | the health endpoint's port (`0`: off) | `8080` |
 | `AIAC_DAM_UNREACHABLE_LOOPS` | unreachable loops running before `/readyz` fails | `3` |
@@ -128,7 +175,11 @@ A `*_FILE` name wins over the name without the suffix and is read again on each 
 
 ## Tests
 
-`test/unit/integrations/dam/` (unit lane): the onboarding, the company step, the organisation
-policy, the settings, the health endpoint and the loop, against fakes of DAM, the data check, the
-Kubernetes side, the realm roles and dg's catalogue, with the Rules Builder's LLM call stubbed. One
-live-LLM test (`-m llm`) runs the real Rules Builder on the built-in policy.
+`test/unit/integrations/dam/` (unit lane): the onboarding, the company step, the agent policy step
+(`test_agent_policy.py`: scoping, kinds, version 0, re-split on change only, rewrite with no LLM,
+409, per-agent failure), the organisation policy, the settings, the health endpoint and the loop,
+against fakes of DAM, the data check, the Kubernetes side, the realm roles and dg's catalogue, with
+the Rules Builder's LLM call stubbed and a fake LLM at the split's seam. The split's own tests
+(`test/unit/agent/company_policy/test_split.py`) cover the kind and its refusal; its live-LLM test
+(`-m llm`) checks "Only testers close an issue" is a restrict and "Developers and testers may ...
+label them" a grant. One live-LLM test (`-m llm`) runs the real Rules Builder on the built-in policy.

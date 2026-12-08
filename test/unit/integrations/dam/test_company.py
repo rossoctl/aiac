@@ -45,9 +45,9 @@ def company(monkeypatch, dam, data_check):
         seen_roles.append(roles)
         return company_policy.Split(
             role_rules=[
-                company_policy.RoleRule(text="Only testers close an issue.",
+                company_policy.RoleRule(text="Only testers close an issue.", kind="restrict",
                                         operations=["GitHub.issue_write.close"], roles=["tester"]),
-                company_policy.RoleRule(text="The QA sign-off agent is used by testers only.",
+                company_policy.RoleRule(text="The QA sign-off agent is used by testers only.", kind="restrict",
                                         agents=["qa-signoff"], roles=["tester"]),
             ],
             data_rules=[company_policy.DataRule(text=DATA_SENTENCE, dg_rules=["DG-001"])],
@@ -80,11 +80,11 @@ def test_the_split_writes_only_access_control_rules_to_dam(dam, company, data_ch
     (put,) = company_puts(dam)
     assert put["auth"] == f"Bearer {TOKEN}"
     assert put["body"] == {"version": 1, "rules": [
-        {"text": "Only testers close an issue.",
+        {"text": "Only testers close an issue.", "kind": "restrict",
          "operations": [{"host": "api.githubcopilot.com", "tool": "issue_write", "operation": "close"}],
          "agents": [], "roles": ["tester"]},
-        {"text": "The QA sign-off agent is used by testers only.", "operations": [], "agents": ["agent-q"],
-         "roles": ["tester"]},
+        {"text": "The QA sign-off agent is used by testers only.", "kind": "restrict", "operations": [],
+         "agents": ["agent-q"], "roles": ["tester"]},
     ]}
     assert "DG-001" not in json.dumps(put["body"]) and "Personal data" not in json.dumps(put["body"])
     # The data rules go to the data check instead, with its own token.
@@ -228,7 +228,7 @@ def test_the_company_policy_is_split_against_each_connections_tools_and_operatio
 
 def test_an_operation_on_connections_of_one_name_on_two_hosts_covers_both(company, dam, monkeypatch):
     monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split(role_rules=[
-        company_policy.RoleRule(text="Only testers read issues.", operations=["GitHub.issue_read"],
+        company_policy.RoleRule(text="Only testers read issues.", kind="restrict", operations=["GitHub.issue_read"],
                                 roles=["tester"])]))
     company["connections"][:] = [github("conn-a", tools=["issue_read"]),
                                  github("conn-b", host="ghe.example.com", tools=["issue_read"])]
@@ -258,3 +258,28 @@ def test_dg_catalogue_reads_dgs_api_with_its_token(monkeypatch):
         "DG-001": {}}
     assert company_module.DgCatalogue("http://dg").fetch() == {"DG-001": {}}
     assert calls == [("http://dg", "t-1"), ("http://dg", None)]
+
+
+def test_each_company_rule_is_written_with_its_kind(company, dam, monkeypatch):
+    """A "may" sentence is a grant, an "only" sentence a restrict: DAM gets each rule's kind."""
+    grant = "Developers and testers may label issues."
+    monkeypatch.setattr(company_policy, "split", lambda *args: company_policy.Split(role_rules=[
+        company_policy.RoleRule(text=grant, kind="grant", operations=["GitHub.issue_write.label"],
+                                roles=["developer", "tester"]),
+        company_policy.RoleRule(text="Only testers close an issue.", kind="restrict",
+                                operations=["GitHub.issue_write.close"], roles=["tester"])]))
+    dam.policy = {"text": grant + " Only testers close an issue.", "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    (put,) = company_puts(dam)
+    assert [(r["text"], r["kind"]) for r in put["body"]["rules"]] == [
+        (grant, "grant"), ("Only testers close an issue.", "restrict")]
+    company["step"]()
+    assert len(company_puts(dam)) == 1, "DAM holds them, kind and all"
+
+
+def test_rules_dam_holds_without_a_kind_are_written_again(company, dam):
+    dam.policy = {"text": STORY, "version": 1, "rulesVersion": None, "rules": []}
+    company["step"]()
+    dam.policy = {**dam.policy, "rules": [{k: v for k, v in r.items() if k != "kind"} for r in dam.policy["rules"]]}
+    company["step"]()
+    assert len(company_puts(dam)) == 2 and company["splits"] == [STORY]

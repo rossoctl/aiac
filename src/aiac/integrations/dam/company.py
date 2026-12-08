@@ -54,21 +54,31 @@ def company_operations(connections: list[dict]) -> tuple[dict[str, str], dict[st
 
 def dam_company_rules(found: company_policy.Split, names: dict[str, str],
                       where: dict[str, list[dict]]) -> list[dict]:
-    """The split's access-control rules (its role rules) as DAM's company rules: each sentence, the
-    operations it covers ({host, tool, operation} on each Connection's own host, operation None for
-    the whole tool), the agents it covers by id, and its roles. Data rules never go to DAM: they go
-    to the data check."""
+    """The split's access-control rules (its role rules) as DAM's company rules: each sentence, its
+    kind (grant or restrict), the operations it covers ({host, tool, operation} on each Connection's
+    own host, operation None for the whole tool), the agents it covers by id, and its roles. Data
+    rules never go to DAM: they go to the data check."""
     out = []
     for rule in found.role_rules:
-        operations = [target for name in sorted(rule.operations) for target in where.get(name, [])]
-        out.append({"text": rule.text, "operations": operations,
+        out.append({"text": rule.text, "kind": rule.kind, "operations": rule_operations(rule, where),
                     "agents": sorted(names[a] for a in rule.agents if a in names), "roles": sorted(rule.roles)})
     return out
 
 
+def rule_operations(rule: company_policy.RoleRule, where: dict[str, list[dict]]) -> list[dict]:
+    """The {host, tool, operation} a role rule covers, on each Connection's own host; none listed:
+    every operation."""
+    return [target for name in sorted(rule.operations) for target in where.get(name, [])]
+
+
+def comparable_operations(rule: dict) -> list:
+    return sorted((o["host"], o["tool"], o["operation"] or "") for o in rule["operations"])
+
+
 def _comparable(rules: list[dict]) -> list:
-    """Company rules in an order-free form, to tell whether DAM holds what Sentry would write."""
-    return [[r["text"], sorted((o["host"], o["tool"], o["operation"] or "") for o in r["operations"]),
+    """Company rules in an order-free form, to tell whether DAM holds what Sentry would write (a
+    rule DAM holds with no kind, written before rules had one, is not)."""
+    return [[r["text"], r.get("kind"), comparable_operations(r),
              sorted(a["id"] if isinstance(a, dict) else a for a in r["agents"]), sorted(r["roles"])]
             for r in rules]
 
@@ -99,22 +109,25 @@ def data_rules(found: company_policy.Split) -> list[dict]:
     return [{"text": r.text, "dg_rules": sorted(set(r.dg_rules))} for r in found.data_rules]
 
 
-def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict]) -> bool:
+def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict], agent_id: str | None = None) -> bool:
     """Write the version's data rules to the data check unless it holds them already, as after its
-    restart. Returns whether it holds them afterwards; a newer version it holds is left alone."""
-    held = data_check.data_rules()
+    restart: the company's, or, with ``agent_id``, that Agent's policy's (logged as
+    ``agent-data-rules-*``). Returns whether it holds them afterwards; a newer version it holds is
+    left alone."""
+    held = data_check.data_rules(agent_id)
     if held is not None and held.get("version") == version and sorted(
             json.dumps(r, sort_keys=True) for r in held.get("rules") or []) == sorted(
             json.dumps(r, sort_keys=True) for r in rules):
         return True
+    event, scope = ("data-rules", {}) if agent_id is None else ("agent-data-rules", {"agent": agent_id})
     try:
-        data_check.put_data_rules(version, rules)
+        data_check.put_data_rules(version, rules, agent_id)
     except DamError as err:
         if err.status == 409:
-            log("data-rules-stale", version=version)
+            log(f"{event}-stale", **scope, version=version)
             return False
         raise
-    log("data-rules-written", version=version, rules=len(rules),
+    log(f"{event}-written", **scope, version=version, rules=len(rules),
         reason="missing" if held is None else "split" if held.get("version") != version else "changed")
     return True
 
