@@ -1,6 +1,7 @@
-"""The HTTP APIs the DAM integration calls: DAM's internal Sentry API and Sentry's data check.
+"""The HTTP APIs the DAM integration calls: DAM's internal Sentry API and dg's API.
 
-Both are JSON with a bearer token. A non-2xx answer raises ``DamError`` with its status; a call that
+Both are JSON with a bearer token (dg's only when it takes one). A non-2xx answer raises
+``DamError`` with its status (and dg's ``errors``, when it lists them); a call that
 gets no answer at all (DAM down, a refused connection, a timeout) raises the transport error. Each
 client counts both, so the loop can tell a DAM that answers from a DAM that is unreachable
 (``succeeded``, ``answered`` and ``unreachable``, reset by the loop). The token is read from its ``Secret`` on each
@@ -19,11 +20,14 @@ from aiac.shared.secrets import Secret
 
 
 class DamError(Exception):
-    """DAM, or the data check, answered a call with a non-2xx status."""
+    """DAM, or dg, answered a call with a non-2xx status. ``errors``: every reason dg gave for
+    refusing a write (422), when it gave them."""
 
-    def __init__(self, method: str, path: str, status: int, error: str = "", message: str = "") -> None:
+    def __init__(self, method: str, path: str, status: int, error: str = "", message: str = "",
+                 errors: list[str] | None = None) -> None:
         super().__init__(f"{method} {path}: {status} {error} {message}".strip())
         self.status, self.error, self.message = status, error, message
+        self.errors = errors or []
 
 
 class JsonApi:
@@ -48,8 +52,8 @@ class JsonApi:
             self.base_url + path,
             method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={"authorization": f"Bearer {self._token.value()}", "content-type": "application/json",
-                     "accept": "application/json"},
+            headers={"content-type": "application/json", "accept": "application/json",
+                     **({"authorization": f"Bearer {token}"} if (token := self._token.value()) else {})},
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -63,8 +67,10 @@ class JsonApi:
             except ValueError:
                 answer = {}
             answer = answer if isinstance(answer, dict) else {}
+            errors = answer.get("errors")
             raise DamError(method, path, err.code, str(answer.get("error") or ""),
-                           str(answer.get("message") or "")[:300]) from None
+                           str(answer.get("message") or "")[:300],
+                           [str(e)[:300] for e in errors][:50] if isinstance(errors, list) else None) from None
         except OSError:  # URLError, a refused connection, a timeout
             self.unreachable += 1
             raise
@@ -110,27 +116,35 @@ class DamApi(JsonApi):
         return self._call("PUT", path, {"version": version, "rules": rules})
 
 
-class DataCheckApi(JsonApi):
-    """Sentry's data check: the data rules it holds, the company security policy's
-    (``/v1/data-rules``) and each Agent's policy's (``/v1/data-rules/agents/{id}``)."""
+class DgApi(JsonApi):
+    """dg's API, as Sentry writes to it: the data rules of a policy version, the organisation's
+    (``/risk/rules/written/organisation``) or one agent's (``/risk/rules/written/agents/{agent}``),
+    and the destination catalogue's entries of one source (``/risk/destinations/{source}``)."""
 
     @staticmethod
-    def _path(agent_id: str | None) -> str:
-        if agent_id is None:
-            return "/v1/data-rules"
-        return f"/v1/data-rules/agents/{urllib.parse.quote(agent_id, safe='')}"
+    def _written(agent: str | None) -> str:
+        if agent is None:
+            return "/risk/rules/written/organisation"
+        return f"/risk/rules/written/agents/{urllib.parse.quote(agent, safe='')}"
 
-    def data_rules(self, agent_id: str | None = None) -> dict | None:
-        """{version, rules} as the data check holds them, the company's or, with ``agent_id``, that
-        Agent's; None when it holds none yet."""
+    def written(self, agent: str | None = None) -> dict | None:
+        """What dg holds for the scope, {policy, scope, writer, rules, unclear}; None before any write."""
         try:
-            return self._call("GET", self._path(agent_id))
+            return self._call("GET", self._written(agent))
         except DamError as err:
             if err.status == 404:
                 return None
             raise
 
-    def put_data_rules(self, version: int, rules: list[dict], agent_id: str | None = None) -> dict:
-        """Replace the data rules, the company's or, with ``agent_id``, that Agent's, with those of
-        one policy version: {version, rules}. 409 when the data check holds a newer version."""
-        return self._call("PUT", self._path(agent_id), {"version": version, "rules": rules})
+    def put_written(self, body: dict, agent: str | None = None) -> dict:
+        """Replace the scope's rules with the write's, all or none: 422 refused (``errors``), 502 not
+        published; either way dg keeps the rules it had."""
+        return self._call("PUT", self._written(agent), body)
+
+    def destinations(self) -> list[dict]:
+        """Every catalogue entry dg holds, each with its source."""
+        return self._call("GET", "/risk/destinations").get("entries") or []
+
+    def put_destinations(self, source: str, entries: list[dict]) -> dict:
+        """Replace every entry of ``source`` with ``entries``, all or none (422 when refused)."""
+        return self._call("PUT", f"/risk/destinations/{urllib.parse.quote(source, safe='')}", {"entries": entries})

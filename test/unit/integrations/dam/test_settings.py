@@ -22,8 +22,8 @@ def clear(monkeypatch) -> None:
 def test_the_defaults(monkeypatch, tmp_path):
     clear(monkeypatch)
     s = Settings.from_env(sa_namespace=tmp_path / "none")
-    assert (s.data_check_url, s.agent_namespace, s.state_namespace, s.state_configmap) == (
-        "http://127.0.0.1:9191", "platform-agents", "sentry-dam", "mcp-policy-data")
+    assert (s.agent_namespace, s.state_namespace, s.state_configmap) == (
+        "platform-agents", "sentry-dam", "mcp-policy-data")
     assert (s.poll_seconds, s.retry_seconds, s.health_host, s.health_port, s.unreachable_loops) == (
         5.0, 60.0, "0.0.0.0", 8080, 3)
     assert (s.org_policy, s.org_policy_file) == ("", "")
@@ -35,7 +35,7 @@ def test_the_defaults(monkeypatch, tmp_path):
         "http://data-governance-ui.data-governance:8080/risk/rules/entity-types")
     assert s.problems() == [
         "AIAC_DAM_API_URL is not set", "AIAC_DAM_TOKEN_FILE or AIAC_DAM_TOKEN is not set",
-        "AIAC_DAM_DATA_CHECK_TOKEN_FILE or AIAC_DAM_DATA_CHECK_TOKEN is not set", "KEYCLOAK_URL is not set",
+        "KEYCLOAK_URL is not set",
         "KEYCLOAK_CLIENT_SECRET_FILE or KEYCLOAK_CLIENT_SECRET is not set", "LLM_BASE_URL is not set",
         "LLM_MODEL is not set", "LLM_API_KEY is not set"]
 
@@ -73,7 +73,7 @@ def test_no_secret_shows_in_the_summary_or_the_repr(monkeypatch, tmp_path):
     set_env(monkeypatch, DG_API_TOKEN="dg-token-4411")
     s = Settings.from_env(sa_namespace=tmp_path / "none")
     shown = repr(s) + repr(s.summary()) + repr(s.realm_roles())
-    for secret in (ENV["AIAC_DAM_TOKEN"], ENV["AIAC_DAM_DATA_CHECK_TOKEN"], ENV["KEYCLOAK_CLIENT_SECRET"],
+    for secret in (ENV["AIAC_DAM_TOKEN"], ENV["KEYCLOAK_CLIENT_SECRET"],
                    ENV["LLM_API_KEY"], "dg-token-4411"):
         assert secret not in shown
     assert s.summary()["dam_token"] == "env AIAC_DAM_TOKEN"
@@ -87,3 +87,4 @@ def test_the_realm_roles_come_from_the_idp_layer(monkeypatch, tmp_path):
     roles = Settings.from_env(sa_namespace=tmp_path / "none").realm_roles()
     assert isinstance(roles, KeycloakRealmRoles) and isinstance(roles, RealmRoles)
     assert (roles.url, roles.realm, roles.client_id) == ("http://keycloak.invalid", "dam", "sentry")
+

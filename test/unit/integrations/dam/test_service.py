@@ -14,30 +14,30 @@ from test.unit.integrations.dam.helpers import ENV, service
 COMPANY = "Only testers close an issue."
 
 
-def test_a_loop_onboards_then_keeps_the_company_rules(monkeypatch, dam, data_check, stub_prb):
+def test_a_loop_onboards_then_keeps_the_company_rules(monkeypatch, dam, dg, stub_prb):
     dam.connections["agent-w"] = [github(tools=["issue_read", "issue_write"])]
     dam.policy = {"text": COMPANY, "version": 1, "rulesVersion": None, "rules": []}
     kube = FakeKube([cr("agent-w", sentry=True)])
-    svc = service(monkeypatch, dam, data_check, kube)
+    svc = service(monkeypatch, dam, dg, kube)
     assert svc.run_once()
     assert [p["path"] for p in dam.puts()] == ["/internal/sentry/agents/agent-w/connections/conn-1/tool-rules",
                                                "/internal/sentry/company-rules"]
-    assert data_check.held == {"version": 1, "rules": []}
+    assert dg.organisation["rules"] == [] and dg.organisation["policy"]["version"] == "1"
     assert svc.roles.calls == 1
 
     # A restart: the state comes back from the store; nothing is decided or split again.
-    again = service(monkeypatch, dam, data_check, kube)
+    again = service(monkeypatch, dam, dg, kube)
     again.load()
     assert again.run_once()
     assert len(stub_prb) == 1 and again.splits == []
     assert len(dam.puts()) == 2
 
 
-def test_the_company_step_failing_does_not_stop_the_onboarding(monkeypatch, dam, data_check, caplog):
+def test_the_company_step_failing_does_not_stop_the_onboarding(monkeypatch, dam, dg, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     dam.connections["agent-w"] = [github(tools=["issue_read"])]
     dam.policy = {"text": COMPANY, "version": 1, "rulesVersion": None, "rules": []}
-    svc = service(monkeypatch, dam, data_check, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam, dg, FakeKube([cr("agent-w", sentry=True)]))
 
     def down():
         raise OSError("keycloak down")
@@ -48,7 +48,7 @@ def test_the_company_step_failing_does_not_stop_the_onboarding(monkeypatch, dam,
     assert "company-policy-unavailable" in caplog.text and "keycloak down" in caplog.text
 
 
-def test_the_kubernetes_api_failing_is_a_loop_error(monkeypatch, dam, data_check, caplog):
+def test_the_kubernetes_api_failing_is_a_loop_error(monkeypatch, dam, dg, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     kube = FakeKube([])
 
@@ -56,7 +56,7 @@ def test_the_kubernetes_api_failing_is_a_loop_error(monkeypatch, dam, data_check
         raise OSError("apiserver down")
 
     kube.agents = down
-    svc = service(monkeypatch, dam, data_check, kube)
+    svc = service(monkeypatch, dam, dg, kube)
     assert svc.run_once() is False
     assert "loop-error" in caplog.text
 

@@ -60,16 +60,16 @@ def _closed_port() -> int:
         return s.getsockname()[1]
 
 
-def test_the_loop_reports_its_outcome(monkeypatch, dam, data_check):
+def test_the_loop_reports_its_outcome(monkeypatch, dam, dg):
     dam.connections["agent-w"] = [github(tools=["issue_read"])]
-    svc = service(monkeypatch, dam, data_check, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam, dg, FakeKube([cr("agent-w", sentry=True)]))
     assert not svc.health.readiness()[0]
     assert svc.run_once() is True
     assert svc.health.readiness()[0]
 
 
-def test_an_unreachable_dam_fails_readiness_after_n_loops(monkeypatch, dam, data_check):
-    svc = service(monkeypatch, dam, data_check, FakeKube([cr("agent-w", sentry=True)]), unreachable_loops=2,
+def test_an_unreachable_dam_fails_readiness_after_n_loops(monkeypatch, dam, dg):
+    svc = service(monkeypatch, dam, dg, FakeKube([cr("agent-w", sentry=True)]), unreachable_loops=2,
                   dam_url=f"http://127.0.0.1:{_closed_port()}")
     assert svc.run_once() is False
     assert svc.health.readiness()[1]["reason"] == "no loop has succeeded yet"
@@ -84,8 +84,8 @@ def test_an_unreachable_dam_fails_readiness_after_n_loops(monkeypatch, dam, data
     assert not ready and body["unreachable_loops"] == 2
 
 
-def test_a_dam_that_refuses_is_reachable_but_not_a_success(monkeypatch, dam, data_check):
-    svc = service(monkeypatch, dam, data_check, FakeKube([]))
+def test_a_dam_that_refuses_is_reachable_but_not_a_success(monkeypatch, dam, dg):
+    svc = service(monkeypatch, dam, dg, FakeKube([]))
     svc.dam._token = type(svc.dam._token)(env="x", _literal="wrong-token")
     assert svc.run_once() is False
     assert svc.health.unreachable_running == 0

@@ -5,12 +5,9 @@ DAM and the data check:
 - ``AIAC_DAM_API_URL``: DAM's internal Sentry API (tool rules, company policy, company rules,
   agent policies and their rules). Required.
 - ``AIAC_DAM_TOKEN_FILE`` / ``AIAC_DAM_TOKEN``: the bearer DAM's internal Sentry API takes. Required.
-- ``AIAC_DAM_DATA_CHECK_URL``: Sentry's data check, which takes the data rules.
-  Default ``http://127.0.0.1:9191`` (its container, in the same pod).
-- ``AIAC_DAM_DATA_CHECK_TOKEN_FILE`` / ``AIAC_DAM_DATA_CHECK_TOKEN``: the bearer the data check
-  takes to write data rules. Required.
-- ``DG_API_URL``: data governance's API, whose rule catalogue (``GET /risk/rules``) the data rules
-  map onto. Default ``http://data-governance-ui.data-governance:8080``.
+- ``DG_API_URL``: data governance's API (dg), which takes the data rules of each policy version
+  (``PUT /risk/rules/written/...``), and whose rule catalogue (``GET /risk/rules``) the split reads.
+  Default ``http://data-governance-ui.data-governance:8080``.
 - ``DG_API_TOKEN_FILE`` / ``DG_API_TOKEN``: the bearer dg's API takes, when it takes one. Unset.
 - ``DG_RULE_SCHEMA``: dg's rule schema (``policy.schema.json``), whose fields and enums the data
   rules are written in: a path or an ``http(s)://`` URL. Default ``<DG_API_URL>/risk/rules/schema``.
@@ -94,8 +91,6 @@ class Settings:
 
     dam_url: str
     dam_token: Secret
-    data_check_url: str
-    data_check_token: Secret
     agent_namespace: str
     state_namespace: str
     state_configmap: str
@@ -122,8 +117,6 @@ class Settings:
         return cls(
             dam_url=_env("AIAC_DAM_API_URL", "").rstrip("/"),
             dam_token=secret_from_env("AIAC_DAM_TOKEN"),
-            data_check_url=_env("AIAC_DAM_DATA_CHECK_URL", "http://127.0.0.1:9191").rstrip("/"),
-            data_check_token=secret_from_env("AIAC_DAM_DATA_CHECK_TOKEN"),
             agent_namespace=_env("AIAC_DAM_AGENT_NAMESPACE", "platform-agents"),
             state_namespace=_env("AIAC_DAM_STATE_NAMESPACE", "") or _own_namespace(sa_namespace),
             state_configmap=_env("AIAC_DAM_STATE_CONFIGMAP", "mcp-policy-data"),
@@ -152,8 +145,6 @@ class Settings:
             out.append("AIAC_DAM_API_URL is not set")
         if not self.dam_token.is_set:
             out.append("AIAC_DAM_TOKEN_FILE or AIAC_DAM_TOKEN is not set")
-        if not self.data_check_token.is_set:
-            out.append("AIAC_DAM_DATA_CHECK_TOKEN_FILE or AIAC_DAM_DATA_CHECK_TOKEN is not set")
         if not self.keycloak_url:
             out.append("KEYCLOAK_URL is not set")
         if not self.keycloak_client_secret.is_set:
@@ -170,7 +161,6 @@ class Settings:
         """The settings as the start log shows them: no secret, only where each comes from."""
         return {
             "dam_url": self.dam_url, "dam_token": self.dam_token.source,
-            "data_check_url": self.data_check_url, "data_check_token": self.data_check_token.source,
             "agent_namespace": self.agent_namespace, "state": f"{self.state_namespace}/{self.state_configmap}",
             "poll_seconds": self.poll_seconds, "retry_seconds": self.retry_seconds,
             "dg_api_url": self.dg_api_url, "dg_api_token": self.dg_api_token.source,

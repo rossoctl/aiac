@@ -5,7 +5,8 @@ It watches DAM's Agent resources through the Kubernetes API. For every agent wit
 for a tool DAM decides per operation) from the agent's own description, with aiac's Policy Rules
 Builder, and writes the decisions to DAM as that Connection's tool rules (``onboarding``). It also
 splits the company security policy the operator writes in DAM into role rules, which go to DAM as
-its company rules, and data rules, which go to Sentry's data check (``company``). It keeps its
+its company rules, and data rules, which go to dg, Sentry's data governance component (``company``,
+``dg_rules``). It keeps its
 state in a ConfigMap (``state``).
 
 - Run: ``python -m aiac.integrations.dam`` (in the aiac-agent image:

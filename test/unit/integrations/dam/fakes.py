@@ -1,5 +1,5 @@
-"""Fakes for the DAM integration's unit tests: DAM's internal Sentry API and Sentry's data check
-(HTTP servers on 127.0.0.1), the Kubernetes side (Agent resources and the state store), the realm
+"""Fakes for the DAM integration's unit tests: DAM's internal Sentry API and dg's API (HTTP servers
+on 127.0.0.1), the Kubernetes side (Agent resources and the state store), the realm
 roles and dg's catalogue, and DAM's MCP Connections as its API lists them."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "test-service-token-7f3a"
-DATA_RULES_TOKEN = "test-data-rules-token-91c2"
+DG_TOKEN = "test-dg-api-token-91c2"
 POLICY = "Agents may do what their description says they do, and nothing else."
 WORKBENCH = ("Helps the team work on issues in the s-and-p-team demo repositories. It reads and summarizes issues, "
              "posts comments, and hands an issue back and forth between the developer and the tester with its "
@@ -164,13 +164,25 @@ class FakeDam(_Served):
                 and (agent_id is None or r["path"] == f"/internal/sentry/agents/{agent_id}/policy-rules")]
 
 
-class FakeDataCheck(_Served):
-    """Sentry's data check, at its HTTP boundary: holds the data rules in memory, as the real one
-    does, and records every request."""
+class FakeDg(_Served):
+    """dg's API at its HTTP boundary, as the writes Sentry makes need it: the written rules of each
+    scope (``/risk/rules/written/organisation`` and ``/risk/rules/written/agents/{agent}``, stored as
+    written and answered back by GET), and the destination catalogue (``/risk/destinations``, with
+    one operator entry from dg's file, and ``PUT /risk/destinations/{source}``). It checks what dg
+    checks that the tests rely on: the body's scope agrees with its path, an agent's rules name only
+    that agent, and a written entry is never internal nor trusted. ``refuse`` answers the next
+    rule writes with 422 and those errors; ``unpublished`` with 502. Records every request."""
+
+    OPERATOR_ENTRY = {"host_pattern": "*.github.com", "data_destination_types": ["github"],
+                      "data_destination_category": "external", "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+                      "source": "operator"}
 
     def __init__(self) -> None:
-        self.held: dict | None = None
-        self.agents: dict[str, dict] = {}  # each Agent's policy's data rules, by Agent id
+        self.organisation: dict | None = None
+        self.agents: dict[str, dict] = {}
+        self.entries: list[dict] = [dict(self.OPERATOR_ENTRY)]
+        self.refuse: list[str] | None = None
+        self.unpublished = False
         self.requests: list[dict] = []
         fake = self
 
@@ -180,28 +192,66 @@ class FakeDataCheck(_Served):
                 body = json.loads(self.rfile.read(length)) if length else None
                 fake.requests.append({"method": self.command, "path": self.path,
                                       "auth": self.headers.get("authorization"), "body": body})
-                if self.headers.get("authorization") != f"Bearer {DATA_RULES_TOKEN}":
+                if self.headers.get("authorization") != f"Bearer {DG_TOKEN}":
                     return _answer(self, 401, {"error": "unauthorized"})
-                m = re.fullmatch(r"/v1/data-rules/agents/([^/]+)", self.path)
-                if self.path != "/v1/data-rules" and not m:
-                    return _answer(self, 404, {"error": "not found"})
-                held = fake.agents.get(m[1]) if m else fake.held
-                if self.command == "GET":
-                    return _answer(self, 200, held) if held else _answer(self, 404, {"error": "none"})
-                if held and body["version"] < held["version"]:
-                    return _answer(self, 409, {"error": "stale-version"})
+                if self.path == "/risk/rules/written/organisation":
+                    return self._written(None, body)
+                m = re.fullmatch(r"/risk/rules/written/agents/([^/]+)", self.path)
                 if m:
-                    fake.agents[m[1]] = body
-                else:
-                    fake.held = body
-                _answer(self, 200, {"version": body["version"], "rules": len(body["rules"])})
+                    return self._written(m[1], body)
+                if self.path == "/risk/destinations" and self.command == "GET":
+                    return _answer(self, 200, {"entries": fake.entries})
+                m = re.fullmatch(r"/risk/destinations/([^/]+)", self.path)
+                if m and self.command == "PUT":
+                    return self._destinations(m[1], body)
+                _answer(self, 404, {"error": "not found"})
 
-            do_GET = do_PUT = _handle
+            def _written(self, agent: str | None, body) -> None:
+                held = fake.organisation if agent is None else fake.agents.get(agent)
+                if self.command == "GET":
+                    return _answer(self, 200, held) if held else _answer(self, 404, {"error": "not found"})
+                scope = {"kind": "organisation"} if agent is None else {"kind": "agent", "processing_agents": [agent]}
+                errors = [] if body.get("scope") == scope else ["scope must be as the path says"]
+                for i, rule in enumerate(body["rules"]):
+                    named = rule.get("processing_agents")
+                    if named is not None and (agent is None or named != [{"agent_name": agent}]):
+                        errors.append(f"rules[{i}]: processing_agents names that agent only")
+                if fake.refuse is not None or errors:
+                    errors = errors or fake.refuse
+                    return _answer(self, 422, {"error": "write refused", "message": "; ".join(errors),
+                                               "errors": errors})
+                if fake.unpublished:
+                    return _answer(self, 502, {"error": "publish failed", "message": "OPA refused the policy"})
+                if agent is None:
+                    fake.organisation = body
+                else:
+                    fake.agents[agent] = body
+                _answer(self, 200, {**body, "rules": [r["rule_id"] for r in body["rules"]]})
+
+            def _destinations(self, source: str, body) -> None:
+                entries = body["entries"]
+                if source == "operator" or any(e["data_destination_category"] == "internal"
+                                               or e["data_destination_trust_level"].startswith("TRUSTED")
+                                               for e in entries):
+                    return _answer(self, 422, {"error": "write refused", "message": "never internal nor trusted",
+                                               "errors": ["never internal nor trusted"]})
+                fake.entries = [e for e in fake.entries if e["source"] != source] + [
+                    {**e, "source": source} for e in entries]
+                _answer(self, 200, {"source": source, "entries": entries})
+
+            do_GET = do_PUT = do_DELETE = _handle
 
             def log_message(self, *args):  # quiet
                 pass
 
         self.start(Handler)
+
+    def written_puts(self, agent: str | None = None) -> list[dict]:
+        path = "/risk/rules/written/organisation" if agent is None else f"/risk/rules/written/agents/{agent}"
+        return self.puts(path)
+
+    def of(self, source: str) -> list[dict]:
+        return [e for e in self.entries if e["source"] == source]
 
 
 class FakeKube:
@@ -279,12 +329,12 @@ def mcp_tool(name: str) -> dict:
 
 
 def github(conn_id: str = "conn-1", host: str = "api.githubcopilot.com", tools=EVERY, name: str = "GitHub",
-           operations: dict | None = None) -> dict:
+           operations: dict | None = None, template: str = "custom-mcp-none") -> dict:
     """One of DAM's MCP Connections as its internal Sentry API lists it; ``tools=None`` while DAM has
     not read the server's tools."""
     names = list(SERVER_TOOLS) if tools is EVERY else tools
     return {
-        "connection": conn_id, "name": name, "host": host,
+        "connection": conn_id, "name": name, "template": template, "host": host,
         "tools": None if names is None else [mcp_tool(t) for t in names],
         "operations": json.loads(json.dumps(OPERATIONS if operations is None else operations)),
         "rules": [],

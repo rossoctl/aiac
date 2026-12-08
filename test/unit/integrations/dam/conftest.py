@@ -1,4 +1,4 @@
-"""Fixtures of the DAM integration's unit tests: the fake DAM and data check, and the Policy Rules
+"""Fixtures of the DAM integration's unit tests: the fake DAM and dg, and the Policy Rules
 Builder's LLM call stubbed."""
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def dam():
 
 
 @pytest.fixture
-def data_check():
-    fake = fakes.FakeDataCheck()
+def dg():
+    fake = fakes.FakeDg()
     yield fake
     fake.stop()

@@ -5,9 +5,8 @@ Each loop lists DAM's Agent resources, onboards each agent with Sentry on whose 
 (``onboarding.step``), then keeps the company policy's rules current (``company.company_step``)
 against the Connections those agents hold, then each of those agents' own policy's rules
 (``agent_policy.agent_policy_step``). A failure of the company step is logged
-(``company-policy-unavailable``) and stops neither the onboarding nor the agent policies; the agent
-policy step isolates each agent's failure (``agent-policy-failed``); any other failure is logged
-(``loop-error``) and the next loop tries again. The realm roles are read at most once a loop, shared
+(``company-policy-unavailable``) and stops none of the other steps; the agent policy step isolates each agent's failure (``agent-policy-failed``); any other
+failure is logged (``loop-error``) and the next loop tries again. The realm roles are read at most once a loop, shared
 by both steps. Each loop's outcome goes to ``Health``.
 """
 
@@ -19,7 +18,7 @@ from dataclasses import dataclass, field
 from aiac.idp.realm_roles import RealmRoles
 
 from . import agent_policy, company, onboarding
-from .clients import DamApi, DataCheckApi
+from .clients import DamApi, DgApi
 from .company import DgCatalogue
 from .health import Health
 from .log import log
@@ -57,7 +56,7 @@ class Service:
     kube: Agents
     store: StateStore
     dam: DamApi
-    data_check: DataCheckApi
+    dg: DgApi
     roles: RealmRoles
     catalogue: DgCatalogue
     health: Health
@@ -74,7 +73,7 @@ class Service:
         return cls(
             settings=settings, kube=kube, store=store,
             dam=DamApi(settings.dam_url, settings.dam_token),
-            data_check=DataCheckApi(settings.data_check_url, settings.data_check_token),
+            dg=DgApi(settings.dg_api_url, settings.dg_api_token),
             roles=settings.realm_roles(),
             catalogue=DgCatalogue(settings.dg_api_url, settings.dg_api_token, settings.dg_rule_schema,
                                   settings.dg_entity_types),
@@ -106,12 +105,13 @@ class Service:
             try:
                 connections = [c for agent_id in sorted(self.seen) for c in self.seen[agent_id]]
                 self.company = company.company_step(self.store, roles, self.catalogue, self.company,
-                                                    connections, enforcing, self.dam, self.data_check)
+                                                    connections, enforcing, self.dam, self.dg,
+                                                    retry_seconds=self.settings.retry_seconds)
             except Exception as err:  # noqa: BLE001 - DAM, the IdP, dg or the data check: retried next loop
                 log("company-policy-unavailable", error=type(err).__name__, detail=str(err)[:300])
             try:
                 agent_policy.agent_policy_step(self.store, roles, self.catalogue, self.agent_policies, enforcing,
-                                               self.seen, self.dam, self.data_check,
+                                               self.seen, self.dam, self.dg,
                                                retry_seconds=self.settings.retry_seconds)
             except Exception as err:  # noqa: BLE001 - the state store: retried next loop
                 log("agent-policies-unavailable", error=type(err).__name__, detail=str(err)[:300])

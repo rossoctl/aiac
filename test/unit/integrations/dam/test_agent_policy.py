@@ -1,6 +1,6 @@
 """The agent policy step: each Agent's own policy split (a fake LLM at the split's seam, the real
-quote, kind and name checks) into DAM's agent policy rules and the data check's data rules for that
-Agent (fakes on 127.0.0.1), with the realm roles from a fake provider and dg's catalogue from a
+quote, kind and name checks) into DAM's agent policy rules and dg's written rules for that Agent
+(fakes on 127.0.0.1), with the realm roles from a fake provider and dg's catalogue from a
 fake."""
 
 from __future__ import annotations
@@ -14,10 +14,10 @@ import pytest
 from aiac.agent.company_policy import DataRule, RoleRule, Unclear
 from aiac.agent.company_policy.models import Draft, Quote
 from aiac.integrations.dam import agent_policy as agent_module
-from aiac.integrations.dam.clients import DamApi, DataCheckApi
+from aiac.integrations.dam.clients import DamApi, DgApi
 from aiac.integrations.dam.log import LOGGER_NAME
 from test.unit.integrations.dam.fakes import (
-    DATA_RULES_TOKEN,
+    DG_TOKEN,
     TOKEN,
     FakeCatalogue,
     FakeKube,
@@ -72,7 +72,7 @@ def llm(monkeypatch):
 
 
 @pytest.fixture
-def world(dam, data_check, llm):
+def world(dam, dg, llm):
     """Two Agents with Sentry on (workbench with GitHub, qa-signoff with a Tracker), and a step."""
     kube = FakeKube([])
     roles = FakeRealmRoles(["developer", "tester"])
@@ -86,11 +86,23 @@ def world(dam, data_check, llm):
 
     def step() -> None:
         agent_module.agent_policy_step(kube, roles, catalogue, box["policies"], enforcing, seen,
-                                       DamApi(dam.url, TOKEN), DataCheckApi(data_check.url, DATA_RULES_TOKEN),
+                                       DamApi(dam.url, TOKEN), DgApi(dg.url, DG_TOKEN),
                                        retry_seconds=box["retry"])
 
     return {"kube": kube, "roles": roles, "catalogue": catalogue, "enforcing": enforcing, "seen": seen,
             "box": box, "step": step}
+
+
+def sentences(body: dict | None) -> list[str]:
+    """The sentences of a write dg holds."""
+    return [r["source_text"] for r in (body or {}).get("rules") or []]
+
+
+def empty(agent_id: str, version: int = 0) -> dict:
+    """An Agent's write with no data rule."""
+    return {"policy": {"name": "Agent policy", "version": str(version)},
+            "scope": {"kind": "agent", "processing_agents": [agent_id]}, "writer": "sentry", "rules": [],
+            "unclear": []}
 
 
 def saved(dam, agent_id: str, text: str, version: int) -> None:
@@ -98,7 +110,7 @@ def saved(dam, agent_id: str, text: str, version: int) -> None:
     dam.agent_policies[agent_id] = {**dam.agent_policy(agent_id), "text": text, "version": version}
 
 
-def test_an_agents_rules_reach_dam_and_its_data_rules_the_data_check_scoped_to_it(world, dam, data_check, llm):
+def test_an_agents_rules_reach_dam_and_its_data_rules_dg_scoped_to_it(world, dam, dg, llm):
     saved(dam, "agent-w", POLICY, 1)
     world["step"]()
     (put,) = dam.agent_rule_puts()
@@ -108,10 +120,17 @@ def test_an_agents_rules_reach_dam_and_its_data_rules_the_data_check_scoped_to_i
         {"text": LABEL, "kind": "grant", "operations": [LABEL_OP], "roles": ["developer"]},
     ]}
     assert "DG-001" not in json.dumps(put["body"])
-    (data,) = data_check.puts("/v1/data-rules/agents/agent-w")
-    assert data["auth"] == f"Bearer {DATA_RULES_TOKEN}"
-    assert data_check.agents["agent-w"] == {"version": 1, "rules": [{"text": DATA, "dg_rules": ["DG-001"]}]}
-    assert data_check.held is None, "the company's data rules are left alone"
+    (data,) = dg.written_puts("agent-w")
+    assert data["auth"] == f"Bearer {DG_TOKEN}"
+    body = dg.agents["agent-w"]
+    assert body["policy"] == {"name": "Agent policy", "version": "1"} and body["writer"] == "sentry"
+    # dg names the Agent by its DAM id: its scope, and every rule's processing agent.
+    assert body["scope"] == {"kind": "agent", "processing_agents": ["agent-w"]}
+    (written,) = body["rules"]
+    assert written["source_text"] == DATA and written["processing_agents"] == [{"agent_name": "agent-w"}]
+    assert written["data_items"] == [{"regulatory_tags": ["PII"]}]
+    assert written["rule_decision"]["enforcement_type"] == "block"
+    assert dg.organisation is None, "the company's data rules are left alone"
     # Split once, against that Agent alone: its own operations, and it as the only agent.
     (call,) = llm["calls"]
     assert call["text"] == POLICY and call["agents"] == {"workbench": "Works on issues."}
@@ -124,10 +143,10 @@ def test_an_agents_rules_reach_dam_and_its_data_rules_the_data_check_scoped_to_i
     assert call["roles"] == ["developer", "tester"]
     # qa-signoff has no policy yet: nothing for it in DAM, and empty data rules.
     assert dam.agent_rule_puts("agent-q") == []
-    assert data_check.agents["agent-q"] == {"version": 0, "rules": []}
+    assert dg.agents["agent-q"] == empty("agent-q")
 
 
-def test_a_rule_naming_another_agent_or_its_operations_is_refused(world, dam, data_check, llm, caplog):
+def test_a_rule_naming_another_agent_or_its_operations_is_refused(world, dam, dg, llm, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     other = "The QA sign-off agent is used by testers only."
     theirs = "Only testers read the tracker."
@@ -157,12 +176,12 @@ def test_grant_and_restrict_are_classified_and_an_unclear_kind_is_reported(world
     assert split["unmatched"] == [f"kind unclear: {vague}"]
 
 
-def test_version_0_writes_nothing_to_dam_and_empty_data_rules_with_no_llm(world, dam, data_check, llm):
+def test_version_0_writes_nothing_to_dam_and_empty_data_rules_with_no_llm(world, dam, dg, llm):
     world["step"]()
     world["step"]()
     assert dam.agent_rule_puts() == []
-    assert data_check.agents == {"agent-w": {"version": 0, "rules": []}, "agent-q": {"version": 0, "rules": []}}
-    assert len(data_check.puts()) == 2, "written once each"
+    assert dg.agents == {"agent-w": empty("agent-w"), "agent-q": empty("agent-q")}
+    assert len(dg.puts()) == 2, "written once each"
     assert llm["calls"] == []
 
 
@@ -193,16 +212,16 @@ def test_a_change_splits_again_and_nothing_else_does(world, dam, llm):
     assert world["kube"].agent_policies[-1]["agent-w"]["version"] == 3, "the split is kept in the state"
 
 
-def test_rules_the_holders_lost_are_written_again_without_the_llm(world, dam, data_check, llm):
+def test_rules_the_holders_lost_are_written_again_without_the_llm(world, dam, dg, llm):
     saved(dam, "agent-w", POLICY, 1)
     world["step"]()
     dam.agent_policies["agent-w"] = {**dam.agent_policies["agent-w"], "rules": []}  # DAM lost them
-    data_check.agents.pop("agent-w")  # the data check restarted
+    dg.agents.pop("agent-w")  # dg's database was reset
     world["step"]()
     assert len(llm["calls"]) == 1
     assert [p["body"]["version"] for p in dam.agent_rule_puts("agent-w")] == [1, 1]
     assert len(dam.agent_policies["agent-w"]["rules"]) == 2
-    assert data_check.agents["agent-w"] == {"version": 1, "rules": [{"text": DATA, "dg_rules": ["DG-001"]}]}
+    assert sentences(dg.agents["agent-w"]) == [DATA] and len(dg.written_puts("agent-w")) == 2
 
     # A restart: the split comes back from the state; nothing is split again.
     world["box"]["policies"] = world["kube"].load_agent_policies()
@@ -225,14 +244,14 @@ def test_a_stale_version_is_left_to_the_next_loop(world, dam, llm, monkeypatch, 
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 2 and len(llm["calls"]) == 2
 
 
-def test_one_agents_failure_stops_no_other_agent(world, dam, data_check, llm, caplog):
+def test_one_agents_failure_stops_no_other_agent(world, dam, dg, llm, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     saved(dam, "agent-w", POLICY, 1)
     saved(dam, "agent-q", CLOSE, 1)
     llm["answer"] = lambda text: (_ for _ in ()).throw(RuntimeError("llm down")) if text == POLICY else Draft(
         role_rules=[RoleRule(text=CLOSE, kind="restrict", roles=["tester"])])
     world["step"]()
-    assert dam.agent_rule_puts("agent-w") == [] and "agent-w" not in data_check.agents
+    assert dam.agent_rule_puts("agent-w") == [] and "agent-w" not in dg.agents
     (put,) = dam.agent_rule_puts("agent-q")
     assert put["body"]["rules"] == [{"text": CLOSE, "kind": "restrict", "operations": [], "roles": ["tester"]}]
     failed = [json.loads(r.getMessage()) for r in caplog.records if '"agent-policy-failed"' in r.getMessage()]
@@ -247,22 +266,22 @@ def test_one_agents_failure_stops_no_other_agent(world, dam, data_check, llm, ca
     assert len(dam.agent_rule_puts("agent-w")) == 1
 
 
-def test_a_failed_split_keeps_the_agents_earlier_rules(world, dam, data_check, llm):
+def test_a_failed_split_keeps_the_agents_earlier_rules(world, dam, dg, llm):
     saved(dam, "agent-w", POLICY, 1)
     world["step"]()
     saved(dam, "agent-w", CLOSE, 2)
     llm["error"] = RuntimeError("llm down")
     world["step"]()
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 1 and len(dam.agent_policies["agent-w"]["rules"]) == 2
-    assert data_check.agents["agent-w"]["version"] == 1
+    assert dg.agents["agent-w"]["policy"]["version"] == "1"
 
 
-def test_dam_refusing_one_agent_stops_no_other(world, dam, data_check, caplog):
+def test_dam_refusing_one_agent_stops_no_other(world, dam, dg, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     dam.agent_policy_status["agent-q"] = 409  # Sentry turned off between the listing and the read
     saved(dam, "agent-w", POLICY, 1)
     world["step"]()
-    assert len(dam.agent_rule_puts("agent-w")) == 1 and "agent-q" not in data_check.agents
+    assert len(dam.agent_rule_puts("agent-w")) == 1 and "agent-q" not in dg.agents
     assert '"agent-policy-failed", "agent": "agent-q"' in caplog.text
 
 
@@ -290,31 +309,65 @@ def test_the_logs(world, dam, caplog):
     events = [json.loads(r.getMessage()) for r in caplog.records]
     mine = [(e["event"], e.get("agent")) for e in events if e.get("agent") == "agent-w"]
     assert mine == [("agent-policy-splitting", "agent-w"), ("agent-policy-split", "agent-w"),
-                    ("agent-policy-rules-written", "agent-w"), ("agent-data-rules-written", "agent-w")]
+                    ("agent-policy-rules-written", "agent-w"), ("dg-rules-written", "agent-w")]
     written = next(e for e in events if e["event"] == "agent-policy-rules-written")
     assert written == {"event": "agent-policy-rules-written", "agent": "agent-w", "version": 1, "rules": 2,
                        "reason": "split"}
-    assert TOKEN not in caplog.text and DATA_RULES_TOKEN not in caplog.text
+    assert TOKEN not in caplog.text and DG_TOKEN not in caplog.text
 
 
-def test_a_loop_keeps_company_and_agent_rules_and_reads_the_roles_once(monkeypatch, dam, data_check, stub_prb):
+def test_a_loop_keeps_company_and_agent_rules_and_reads_the_roles_once(monkeypatch, dam, dg, stub_prb):
     dam.connections["agent-w"] = [github(tools=["issue_read", "issue_write"])]
     dam.policy = {"text": "Only testers close an issue.", "version": 1, "rulesVersion": None, "rules": []}
     saved(dam, "agent-w", CLOSE, 1)
-    svc = service(monkeypatch, dam, data_check, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam, dg, FakeKube([cr("agent-w", sentry=True)]))
     assert svc.run_once()
     assert svc.splits == ["Only testers close an issue.", CLOSE]
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 1
-    assert data_check.agents["agent-w"] == {"version": 1, "rules": []}
+    assert dg.agents["agent-w"] == empty("agent-w", 1)
     assert svc.roles.calls == 1, "the company step and the agent policies share one read a loop"
 
 
-def test_the_company_step_failing_does_not_stop_the_agent_policies(monkeypatch, dam, data_check, caplog):
+def test_the_company_step_failing_does_not_stop_the_agent_policies(monkeypatch, dam, dg, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     dam.connections["agent-w"] = [github(tools=["issue_read"])]
     saved(dam, "agent-w", CLOSE, 1)
-    svc = service(monkeypatch, dam, data_check, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam, dg, FakeKube([cr("agent-w", sentry=True)]))
     monkeypatch.setattr(DamApi, "company_policy", lambda self: (_ for _ in ()).throw(OSError("dam half down")))
     assert svc.run_once()
     assert "company-policy-unavailable" in caplog.text
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 1
+
+
+def test_an_exception_naming_an_agent_names_it_by_id(world, dam, dg, llm):
+    """"Only the QA sign-off agent may ..." names qa-signoff; dg is given its DAM id."""
+    only = "Only qa-signoff may send personal data to an untrusted external destination."
+    llm["answer"] = lambda text: Draft(data_rules=[DataRule(
+        text=only, regulatory_tags=["PII"], destination_categories=["external"],
+        destination_trust_level="UNTRUSTED_EXTERNAL", unless_agents=["workbench"], outcome="block")])
+    saved(dam, "agent-w", only, 1)
+    world["step"]()
+    (rule,) = dg.agents["agent-w"]["rules"]
+    assert rule["unless"] == {"processing_agents": ["agent-w"]}
+
+
+def test_a_write_dg_refuses_is_logged_and_dg_keeps_the_earlier_rules(world, dam, dg, llm, caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    saved(dam, "agent-w", POLICY, 1)
+    world["step"]()
+    saved(dam, "agent-w", f"{CLOSE} {DATA}", 2)
+    dg.refuse = ["rules[0]: unknown destination type(s): githb"]
+    world["step"]()
+    assert dg.agents["agent-w"]["policy"]["version"] == "1", "the earlier rules stay in force"
+    refused = [json.loads(r.getMessage()) for r in caplog.records if '"dg-rules-refused"' in r.getMessage()]
+    assert refused == [{"event": "dg-rules-refused", "agent": "agent-w", "version": "2", "rules": 1,
+                        "errors": ["rules[0]: unknown destination type(s): githb"]}]
+    # The same write waits for the retry period; DAM's rules went on regardless.
+    puts = len(dg.written_puts("agent-w"))
+    world["step"]()
+    assert len(dg.written_puts("agent-w")) == puts
+    assert dam.agent_policies["agent-w"]["rulesVersion"] == 2
+    dg.refuse = None
+    world["box"]["retry"] = 0.0
+    world["step"]()
+    assert dg.agents["agent-w"]["policy"]["version"] == "2"

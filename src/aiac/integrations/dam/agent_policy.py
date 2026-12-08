@@ -12,10 +12,10 @@ data rules carry. Each role rule is a grant or a restrict.
   version and each rule's text, kind, operations and roles), which decides that Agent's calls from
   them beside the company rules. A 409 stale version (the owner saved again) is left to the next
   loop.
-- Its data rules go to Sentry's data check (``PUT /v1/data-rules/agents/{id}``), which checks that
-  Agent's calls against them beside the company's.
-- Before the owner saves a policy (version 0) nothing is written to DAM, and the data check is
-  given that Agent's empty data rules.
+- Its data rules go to dg (``PUT /risk/rules/written/agents/{id}``, ``dg_rules``), scoped to that
+  Agent by its id, which dg enforces on that Agent's calls beside the company's.
+- Before the owner saves a policy (version 0) nothing is written to DAM, and dg is given that
+  Agent's empty data rules.
 
 An Agent's policy is split again only when its text or version, the Agent's tools and operations or
 the realm roles change (or the Agent's name and description, which the split is given, or the
@@ -24,9 +24,9 @@ split gives. The splits are kept in the state (``agent-policies.json``), so a re
 nothing again.
 
 Fail closed, per Agent, as the company step: when an Agent's policy cannot be read or split (DAM
-refusing, dg's catalogue unreadable, the LLM failing), DAM and the data check keep that Agent's
-earlier rules, the failure is logged (``agent-policy-failed``), and the split is tried again after
-the retry period. One Agent's failure stops neither the other Agents nor the company step.
+refusing, dg's catalogue unreadable, the LLM failing), DAM and dg keep that Agent's earlier rules,
+the failure is logged (``agent-policy-failed``), and the split is tried again after the retry
+period. One Agent's failure stops neither the other Agents nor the company step.
 """
 
 from __future__ import annotations
@@ -38,16 +38,9 @@ from typing import Protocol
 
 from aiac.agent import company_policy
 
-from .clients import DamApi, DamError, DataCheckApi
-from .company import (
-    RENDER_COMPANY,
-    company_operations,
-    comparable_operations,
-    data_rules,
-    log_not_enforced,
-    rule_operations,
-    write_data_rules,
-)
+from . import dg_rules
+from .clients import DamApi, DamError, DgApi
+from .company import RENDER_COMPANY, company_operations, comparable_operations, rule_operations
 from .log import log
 
 
@@ -106,28 +99,26 @@ def material_of(agent: dict, policy: dict, ops: dict[str, str], roles: list[str]
 
 
 def agent_policy(agent_id: str, agent: dict, connections: list[dict], entry: dict, *, store: _Store,
-                 policies: dict, roles: _Roles, catalogue: _Catalogue, dam: DamApi, data_check: DataCheckApi,
-                 retry_seconds: float) -> None:
+                 policies: dict, roles: _Roles, catalogue: _Catalogue, dam: DamApi, dg: DgApi,
+                 retry_seconds: float, ids: dict[str, list[str]] | None = None) -> None:
     """Keep one Agent's policy rules current: split it when what it depends on changed (one LLM
-    pass, none for an empty policy), then write its access rules to DAM and its data rules to the
-    data check, each only when its holder does not hold them. Raises when DAM or the data check
-    cannot be read or written; a failed split is logged and recorded in ``policies`` instead."""
+    pass, none for an empty policy), then write its access rules to DAM and its data rules to dg,
+    each only when its holder does not hold them. Raises when DAM or dg cannot be reached; a failed
+    split is logged and recorded in ``policies`` instead, and a write dg refuses is logged."""
     policy = dam.agent_policy(agent_id)
     ops, where = company_operations(connections)
     realm_roles = roles.role_names()
     material = material_of(agent, policy, ops, realm_roles)
-    if entry.get("material") != material:
+    if entry.get("material") != material or dg_rules.old_split(entry.get("split") or {}):
         failed = entry.get("failed") or {}
         if failed.get("material") == material and time.time() - failed.get("at", 0) < retry_seconds:
             return  # the same split failed lately: the earlier rules hold until the retry period
         log("agent-policy-splitting", agent=agent_id, version=policy["version"], chars=len(policy["text"]))
         agents = {agent["name"]: agent["description"]}
-        dg_rules: dict = {}
         try:
             # An empty policy (version 0 among them) is no rules: no split, no LLM, no catalogue.
             if policy["text"].strip():
-                dg_rules = catalogue.fetch()
-                found = company_policy.split(policy["text"], ops, agents, realm_roles, dg_rules,
+                found = company_policy.split(policy["text"], ops, agents, realm_roles, catalogue.fetch(),
                                              catalogue.vocabulary(), company_policy.agent_scope(agent["name"]),
                                              policy_version=str(policy["version"]))
             else:
@@ -139,23 +130,20 @@ def agent_policy(agent_id: str, agent: dict, connections: list[dict], entry: dic
                 detail=str(err)[:300])
             return
         found = company_policy.checked(found, ops, agents, realm_roles)
-        entry = {"material": material, "version": policy["version"], "split": found.model_dump(),
-                 "catalogue": dg_rules}
+        entry = {"material": material, "version": policy["version"], "split": found.model_dump()}
         policies[agent_id] = entry
         store.save_agent_policies(policies)
         log("agent-policy-split", agent=agent_id, version=policy["version"], role_rules=len(found.role_rules),
             data_rules=len(found.data_rules), unmatched=found.unmatched,
             unclear=[u.model_dump() for u in found.unclear])
-        log_not_enforced("agent-data-rules-not-enforced", data_rules(found, dg_rules)[1], agent=agent_id,
-                         version=policy["version"])
     found = company_policy.Split.model_validate(entry["split"])
     write_agent_rules(dam, agent_id, policy, dam_agent_rules(found, where))
-    write_data_rules(data_check, entry["version"], data_rules(found, entry.get("catalogue") or {})[0],
-                     agent_id=agent_id)
+    dg_rules.write_rules(dg, dg_rules.write_body(found, entry["version"], ids or {}, agent_id=agent_id),
+                         policies.setdefault(agent_id, entry), agent_id=agent_id, retry_seconds=retry_seconds)
 
 
 def agent_policy_step(store: _Store, roles: _Roles, catalogue: _Catalogue, policies: dict, enforcing: dict,
-                      seen: dict, dam: DamApi, data_check: DataCheckApi, retry_seconds: float = 60.0) -> dict:
+                      seen: dict, dam: DamApi, dg: DgApi, retry_seconds: float = 60.0) -> dict:
     """Keep every Agent's policy rules current, one Agent at a time, in isolation: one Agent's
     failure is logged (``agent-policy-failed``) and the others go on. ``enforcing`` is the Agents
     with Sentry on, ``seen`` their Connections as DAM last listed them (an Agent whose Connections
@@ -166,13 +154,14 @@ def agent_policy_step(store: _Store, roles: _Roles, catalogue: _Catalogue, polic
         policies.pop(agent_id)
     if gone:
         store.save_agent_policies(policies)
+    ids = dg_rules.ids_by_name(enforcing)
     for agent_id, agent in sorted(enforcing.items()):
         if agent_id not in seen:
             continue
         try:
             agent_policy(agent_id, agent, seen[agent_id], policies.get(agent_id) or {}, store=store,
-                         policies=policies, roles=roles, catalogue=catalogue, dam=dam, data_check=data_check,
-                         retry_seconds=retry_seconds)
-        except Exception as err:  # noqa: BLE001 - DAM, the IdP or the data check: retried next loop
+                         policies=policies, roles=roles, catalogue=catalogue, dam=dam, dg=dg,
+                         retry_seconds=retry_seconds, ids=ids)
+        except Exception as err:  # noqa: BLE001 - DAM, the IdP or dg: retried next loop
             log("agent-policy-failed", agent=agent_id, error=type(err).__name__, detail=str(err)[:300])
     return policies

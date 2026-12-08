@@ -30,18 +30,30 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
    vocabulary (`company_policy.fetch_dg_vocabulary`: dg's rule schema `DG_RULE_SCHEMA` and entity
    list `DG_ENTITY_TYPES`, each a path or a URL). Role rules go
    to DAM (`PUT /internal/sentry/company-rules`, each with its `kind`; a 409 stale version is left to
-   the next loop), data rules to Sentry's data check (`PUT /v1/data-rules`; a newer version it holds
-   is left alone). Each is written again, with no LLM, whenever its holder does not hold it (a rule
-   DAM holds with no kind counts as not held). When dg's catalogue or vocabulary cannot be read or
-   the split fails, DAM and the data check keep the earlier rules.
+   the next loop), data rules to dg (`dg_rules.py`). Each is written again, with no LLM, whenever
+   its holder does not hold it (a rule DAM holds with no kind counts as not held). When dg's
+   catalogue or vocabulary cannot be read or the split fails, DAM and dg keep the earlier rules.
 
-   The split writes each data rule in dg's rule format, with `source_text` and `unless`
-   (lab-data-governance `docs/policy-text-rules.md`, #394). The data check still takes dg's
-   catalogue ids (`{text, dg_rules}`): a sentence whose rules are each a catalogue rule, field for
-   field, is written as those ids (`company.data_rules`); a sentence with any other rule is not
-   written to it, never in part, and is logged (`data-rules-not-enforced`,
-   `agent-data-rules-not-enforced`) until dg takes written rules itself. A split saved before rules
-   were written from text (`{text, dg_rules}`) is kept as it is.
+   **Data rules to dg** (`dg_rules.py`, lab-data-governance #394). The split writes each data rule
+   in dg's rule format, with `source_text` and `unless` (lab-data-governance
+   `docs/policy-text-rules.md`). Each policy version is one write to dg's API, `PUT
+   /risk/rules/written/organisation` for the company's and `PUT /risk/rules/written/agents/{id}` for
+   an agent's: `{policy: {name, version}, scope, writer: "sentry", rules, unclear}`, `unclear` the
+   sentences the split reported with their reasons. It is sent only when dg's `GET` of the same
+   path does not answer the same write. dg checks and compiles a whole write before anything
+   changes: a write it refuses (422, every reason) or cannot publish (502) is logged
+   (`dg-rules-refused`, `dg-rules-not-published`), dg keeps the rules in force, and the same write
+   is not sent again before `AIAC_DAM_RETRY_SECONDS`. Before any policy is saved (version 0) the
+   company's write has no rules, so dg refuses nothing (dg's shipped catalogue rules hold only until
+   the first write). A split saved before rules were written from text (`{text, dg_rules}`) is split
+   again.
+
+   **The agent dg names.** dg matches a rule's `processing_agents` and `unless.processing_agents`
+   against each call's processing agent, which Sentry's data check sends as the agent's DAM id
+   (`lineage.self.id`). So each write names agents by id: an agent's scope is its id, and an
+   exception naming an agent by its DAM name (as the split does) names every agent with Sentry on
+   of that name. An id is unique, survives a rename, and is a name dg takes; a DAM name is none of
+   these.
 3. **Agent policy step** (`agent_policy.py`, s-and-p-team/dam#27). For each agent with Sentry on,
    read the policy its owner writes in DAM (`GET /internal/sentry/agents/{id}/policy`:
    `{agentId, text, version, rulesVersion, rules}`) and split it with the same component, scoped to
@@ -53,16 +65,15 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
      `{version, rules: [{text, kind, operations: [{host, tool, operation}], roles}]}`; no `agents`:
      the endpoint scopes them; no operations listed means every operation of the agent). A 409
      stale version is left to the next loop.
-   - Its data rules go to the data check (`PUT /v1/data-rules/agents/{id}`, `{version, rules}`),
-     which checks that agent's calls against them beside the company's.
-   - Version 0 (no policy saved yet): nothing is written to DAM; the data check gets that agent's
-     empty data rules (`{version: 0, rules: []}`). An empty policy is split with no LLM call and
-     no dg read.
+   - Its data rules go to dg (`PUT /risk/rules/written/agents/{id}`, scoped to that agent by id),
+     which enforces them on that agent's calls beside the company's.
+   - Version 0 (no policy saved yet): nothing is written to DAM; dg gets that agent's write with no
+     rules. An empty policy is split with no LLM call and no dg read.
    - It is split again only when its text or version, the agent's tools and operations, the realm
      roles, the agent's name and description (which the split is given) or the split's code change.
      Each holder is written again, with no LLM, whenever it does not hold the split's rules.
    - Fail closed per agent: when one agent's policy cannot be read or split (DAM refusing, dg's
-     catalogue or vocabulary unreadable, the LLM failing), DAM and the data check keep that agent's earlier rules,
+     catalogue or vocabulary unreadable, the LLM failing), DAM and dg keep that agent's earlier rules,
      and a failed split is tried again after `AIAC_DAM_RETRY_SECONDS`. One agent's failure stops
      neither the other agents nor the company step, and a failing company step does not stop this
      one.
@@ -142,11 +153,10 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 `started`, `config-invalid`, `onboarding`, `onboarded`, `onboarding-failed`, `no-description`,
 `tools-not-read`, `rules-written`, `rules-rewritten`, `rules-rewrite-failed`, `dropped`,
 `company-policy-splitting`, `company-policy-split`, `company-policy-failed`,
-`company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `data-rules-written`,
-`data-rules-stale`, `data-rules-not-enforced`, `agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
-`agent-policy-rules-stale`, `agent-data-rules-written`, `agent-data-rules-stale`,
-`agent-data-rules-not-enforced`,
-`agent-policy-failed`, `agent-policies-unavailable`, `loop-error`. Each `agent-*` event carries the
+`company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `dg-rules-written`,
+`dg-rules-refused`, `dg-rules-not-published`,
+`agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
+`agent-policy-rules-stale`, `agent-policy-failed`, `agent-policies-unavailable`, `loop-error`. Each `agent-*` event carries the
 `agent` id; `company-policy-split` and `agent-policy-split` carry `role_rules`, `data_rules`,
 `unmatched` and `unclear` (each reported sentence with its reason). No token or secret is ever logged.
 
@@ -156,12 +166,10 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 |---|---|---|
 | `AIAC_DAM_API_URL` | DAM's internal Sentry API | required |
 | `AIAC_DAM_TOKEN_FILE` / `AIAC_DAM_TOKEN` | the bearer DAM's internal Sentry API takes | required |
-| `AIAC_DAM_DATA_CHECK_URL` | Sentry's data check | `http://127.0.0.1:9191` |
-| `AIAC_DAM_DATA_CHECK_TOKEN_FILE` / `AIAC_DAM_DATA_CHECK_TOKEN` | the bearer the data check takes for data rules | required |
-| `DG_API_URL` | dg's API, for its rule catalogue | `http://data-governance-ui.data-governance:8080` |
+| `DG_API_URL` | dg's API: the data rules' writes, the rule catalogue | `http://data-governance-ui.data-governance:8080` |
 | `DG_API_TOKEN_FILE` / `DG_API_TOKEN` | the bearer dg's API takes | unset |
-| `DG_RULE_SCHEMA` | dg's rule schema (`policy.schema.json`): a path or an `http(s)://` URL | `<DG_API_URL>/risk/rules/schema` (proposed; dg does not serve it yet) |
-| `DG_ENTITY_TYPES` | dg's entity list (`EntityTypesForTokenClassification_with_tags.csv`): a path or a URL | `<DG_API_URL>/risk/rules/entity-types` (proposed) |
+| `DG_RULE_SCHEMA` | dg's rule schema (`policy.schema.json`): a path or an `http(s)://` URL | `<DG_API_URL>/risk/rules/schema` |
+| `DG_ENTITY_TYPES` | dg's entity list: a path or a URL | `<DG_API_URL>/risk/rules/entity-types` |
 | `AIAC_DAM_AGENT_NAMESPACE` | the namespace of DAM's Agent resources | `platform-agents` |
 | `AIAC_DAM_STATE_NAMESPACE` | the namespace of the state ConfigMap | the pod's own, else `sentry-dam` |
 | `AIAC_DAM_STATE_CONFIGMAP` | the state ConfigMap | `mcp-policy-data` |
@@ -193,7 +201,7 @@ A `*_FILE` name wins over the name without the suffix and is read again on each 
 `test/unit/integrations/dam/` (unit lane): the onboarding, the company step, the agent policy step
 (`test_agent_policy.py`: scoping, kinds, version 0, re-split on change only, rewrite with no LLM,
 409, per-agent failure), the organisation policy, the settings, the health endpoint and the loop,
-against fakes of DAM, the data check, the Kubernetes side, the realm roles and dg's catalogue, with
+against fakes of DAM, dg's API (its written rules), the Kubernetes side, the realm roles and dg's catalogue, with
 the Rules Builder's LLM call stubbed and a fake LLM at the split's seam. The split's own tests
 (`test/unit/agent/company_policy/test_split.py`) cover the kind and its refusal; its live-LLM test
 (`-m llm`) checks "Only testers close an issue" is a restrict and "Developers and testers may ...
