@@ -66,7 +66,8 @@ class DataRule(BaseModel):
         "The destination by type (data_destinations[0].data_destination_types): github, slack, external_llm ..."))
     destination_categories: list[str] = Field(default_factory=list, description=(
         "The destination by category (data_destinations[0].data_destination_categories): internal, external, "
-        "public ..."))
+        "public ... A verb of sending out with no place named (posts, shares, sends out, leaks) is external and "
+        "public; publishes is public."))
     destination_trust_level: str = Field(default="", description=(
         "The destination by one trust level (data_destinations[0].data_destination_trust_level)."))
     destination_trust_level_category: str = Field(default="", description=(

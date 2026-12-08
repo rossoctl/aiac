@@ -39,10 +39,10 @@ The data, named one way per rule:
 - entity_types for named items, by their codes: email addresses EMAIL, phone numbers PHONE, social security numbers SSN, passwords PW, passport numbers PPN, medical record numbers MRN, card numbers PCN, CVV codes CVV, IBANs IBAN, bank account numbers BAN, home addresses ADDRESS. Items of one sentence go in one rule's list ("card numbers and CVV codes" is one rule with PCN and CVV; a list means any of its values).
 - classification_levels for documents of a level: "restricted documents" RESTRICTED, "confidential and restricted documents" CONFIDENTIAL and RESTRICTED, "internal documents" INTERNAL; "restricted data" means RESTRICTED too.
 - A sentence naming data of different kinds ("personal data and restricted data") writes one rule per kind, each with the whole sentence as its text. Never put two kinds in one rule.
-The destination, left empty when the sentence names none ("card numbers must be masked"):
+The destination. A verb of sending something out names a destination even when no place is named: posts, shares, sends out, leaks, discloses, transmits, gives out, "goes out" mean outside the company (below). The destination is left empty only when the sentence names neither a place nor such a verb ("card numbers must be masked", "card numbers must be redacted"):
 - "an untrusted external destination": exactly as dg's catalogue rules write it: destination_categories external and destination_trust_level UNTRUSTED_EXTERNAL.
-- Outside the company (outside, externally, external service, external destination, external vendors, third parties, leave the company or the organisation, stay in-house, never leave, internal systems only, for our staff only, posts, publishes to the world): destination_categories external and public.
-- Publicly, published, to the public: destination_categories public.
+- Outside the company (outside, externally, external service, external destination, external vendors, third parties, leave the company or the organisation, stay in-house, never leave, internal systems only, for our staff only, and a verb of sending out with no place named: posts, shares, sends out, leaks, discloses): destination_categories external and public.
+- Publicly, publishes, published, to the public: destination_categories public.
 - To the internet: destination_categories external and public.
 - Untrusted parties: destination_trust_level_category UNTRUSTED.
 - A named service or kind of destination: its destination types: GitHub, GitHub issues, our repositories -> github; Slack -> slack; an external AI model or AI service -> external_llm, openai_api, anthropic_api, google_ai_api, azure_openai, bedrock_api. Then no category.
@@ -51,7 +51,7 @@ The exceptions:
 - A permission in the same sentence that only opens what no rule forbids ("but they may go to our partners") makes nothing.
 The outcome: block for "must not", "never", "do not", "no", "stays", "only to"; mask for "must be masked"; redact for "redact"; require_approval for "requires approval"; escalate for "escalate". A sentence asking for anything else (warn, log, notify) is unclear.
 event_type: leave it empty, but for a sentence that means a catalogue rule below: then external_sharing, as the catalogue rule has it.
-When the policy is one agent's, its data rules are that agent's ("this agent never posts personal data" is a data rule of the agent's policy, with no unless). Never name another agent in a data rule but in unless_agents.
+When the policy is one agent's, its data rules are that agent's ("this agent never posts personal data" is a data rule of the agent's policy, with no unless, and its verb "posts" is its destination: destination_categories external and public). Never name another agent in a data rule but in unless_agents.
 Read past misspellings and informal wording ("emial adresses", "pls", "#s", "helth", "shoudn't"): they mean what they plainly say.
 
 A role rule's text is the exact clause of the policy that states that rule, copied character for character: a verbatim substring of the policy, as short as still makes sense on its own. Never paraphrase, reorder, fix or complete it.
