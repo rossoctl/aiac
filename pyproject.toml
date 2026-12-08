@@ -25,6 +25,8 @@ dependencies = [
     # alerts dismissed as not_used. Re-audit these before wiring the RAG server path.
     "chromadb",
     "tenacity",
+    # jsonschema: the company-policy split checks each data rule it writes against dg's rule schema.
+    "jsonschema",
 ]
 
 [project.optional-dependencies]
