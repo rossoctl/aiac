@@ -113,3 +113,29 @@ def test_what_cannot_be_read_is_no_vocabulary(tmp_path, files, dg):
         port = s.getsockname()[1]
     with pytest.raises(DgVocabularyUnavailable, match="unreachable"):
         fetch_dg_vocabulary(f"http://127.0.0.1:{port}/schema", str(entities), timeout=2)
+
+
+def _as_dg_json(csv_text: str) -> bytes:
+    """The entity list in the JSON form dg serves at ``GET /risk/rules/entity-types``."""
+    import csv as _csv
+    import io as _io
+    rows = list(_csv.DictReader(_io.StringIO(csv_text)))
+    return json.dumps({"entity_types": [
+        {"tag": r["TAG"], "entity_type": r["Entity Type"], "category": r["Category"],
+         "regulatory_tags": json.loads(r["regulatory_tags"] or "[]"),
+         "description": r.get("Entity type description", ""), "detail": ""} for r in rows]}).encode()
+
+
+def test_dgs_json_entity_list_gives_the_same_entity_types_as_its_csv(dg):
+    url, box = dg
+    box["answers"]["/entities"] = (200, _as_dg_json(ENTITIES_CSV))
+    vocabulary = fetch_dg_vocabulary(f"{url}/schema", f"{url}/entities")
+    assert [(e.tag, e.name, e.category, e.regulatory_tags) for e in vocabulary.entities] == \
+        [(e.tag, e.name, e.category, e.regulatory_tags) for e in VOCABULARY.entities]
+
+
+def test_json_without_an_entity_types_list_is_no_vocabulary(dg):
+    url, box = dg
+    box["answers"]["/entities"] = (200, b'{"items": []}')
+    with pytest.raises(DgVocabularyUnavailable, match="no entity_types list"):
+        fetch_dg_vocabulary(f"{url}/schema", f"{url}/entities")

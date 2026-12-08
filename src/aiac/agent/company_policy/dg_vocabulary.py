@@ -147,16 +147,41 @@ def parse_schema(raw: bytes, source: str = "the schema") -> dict[str, Any]:
     return schema
 
 
+def _json_rows(raw: bytes, source: str) -> list[dict[str, str]] | None:
+    """The entity list as CSV-shaped rows when ``raw`` is dg's JSON form, else None (not JSON)."""
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    items = doc.get("entity_types") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise DgVocabularyUnavailable(f"{source} is JSON but has no entity_types list")
+    rows = []
+    for item in items:
+        if not {"tag", "entity_type", "category", "regulatory_tags"} <= set(item):
+            raise DgVocabularyUnavailable(f"{source} has an entity type without tag, entity_type, category "
+                                          "and regulatory_tags")
+        rows.append({_TAG: str(item["tag"]), _NAME: str(item["entity_type"]), _CATEGORY: str(item["category"]),
+                     _TAGS: json.dumps(list(item["regulatory_tags"] or [])),
+                     _DESCRIPTION: str(item.get("description") or "")})
+    return rows
+
+
 def parse_entities(raw: bytes, schema: Mapping[str, Any], source: str = "the entity list") -> tuple[EntityType, ...]:
     """dg's entity types, checked against the schema: each code one of its ``entityTypeValues``, each
-    category one of its ``categoryValues``, each tag one of its ``regulatoryTagsValues``."""
-    try:
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
-        rows = list(reader)
-    except (UnicodeDecodeError, csv.Error) as err:
-        raise DgVocabularyUnavailable(f"{source} is not a CSV: {err}") from err
-    if not {_TAG, _NAME, _CATEGORY, _TAGS} <= set(reader.fieldnames or ()):
-        raise DgVocabularyUnavailable(f"{source} has no {_TAG}, {_NAME}, {_CATEGORY} and {_TAGS} columns")
+    category one of its ``categoryValues``, each tag one of its ``regulatoryTagsValues``.
+
+    The list is either dg's CSV file, or the JSON dg serves at ``GET /risk/rules/entity-types``:
+    ``{"entity_types": [{"tag", "entity_type", "category", "regulatory_tags": [...], "description"}]}``."""
+    rows = _json_rows(raw, source)
+    if rows is None:
+        try:
+            reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+            rows = list(reader)
+        except (UnicodeDecodeError, csv.Error) as err:
+            raise DgVocabularyUnavailable(f"{source} is not a CSV: {err}") from err
+        if not {_TAG, _NAME, _CATEGORY, _TAGS} <= set(reader.fieldnames or ()):
+            raise DgVocabularyUnavailable(f"{source} has no {_TAG}, {_NAME}, {_CATEGORY} and {_TAGS} columns")
     defs = schema["$defs"]
     known = {name: set(defs[ENUMS[name]]["enum"]) - {""}
              for name in ("list_of_entities", "entity_category", "regulatory_tags")}
