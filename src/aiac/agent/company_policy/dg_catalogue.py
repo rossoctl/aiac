@@ -26,23 +26,29 @@ class DgCatalogueUnavailable(RuntimeError):
     its catalogue. The split must not run without it."""
 
 
-def _fields(rule: dict) -> dict[str, str]:
+def _fields(rule: dict) -> dict:
     """What the split's LLM needs of a catalogue rule: its name, what it guards (its decision's
-    explanation) and its event type."""
+    explanation), its event type, and the fields it matches on (its data, its destinations and its
+    enforcement), so that a sentence meaning it can write it whole; and what a written rule is
+    compared with to tell that it is this rule."""
     return {
         "name": rule.get("rule_name") or "",
         "explanation": rule.get("explanation") or "",
         "event_type": rule.get("event_type") or "",
+        "data_items": list(rule.get("data_items") or []),
+        "data_destinations": list(rule.get("data_destinations") or []),
+        "enforcement": rule.get("enforcement") or "",
     }
 
 
 def fetch_dg_catalogue(
     base_url: str, token: str | None = None, timeout: float = 10.0
-) -> dict[str, dict[str, str]]:
-    """Each rule of dg's catalogue, by id (``DG-001`` ...), with its ``name``, ``explanation`` and
-    ``event_type``, in dg's order (by id), read from dg's API at ``base_url`` (e.g.
-    ``http://data-governance-ui.data-governance:8080``). dg's API asks for no credentials; a
-    ``token``, when given, is sent as a bearer token for a dg behind an authenticating proxy.
+) -> dict[str, dict]:
+    """Each rule of dg's catalogue, by id (``DG-001`` ...), with its ``name``, ``explanation``,
+    ``event_type``, ``data_items``, ``data_destinations`` and ``enforcement``, in dg's order (by id),
+    read from dg's API at ``base_url`` (e.g. ``http://data-governance-ui.data-governance:8080``).
+    dg's API asks for no credentials; a ``token``, when given, is sent as a bearer token for a dg
+    behind an authenticating proxy.
 
     Raises ``DgCatalogueUnavailable`` when dg cannot be reached, answers an error, or answers
     something that is not its catalogue; never returns a partial catalogue."""
@@ -50,7 +56,7 @@ def fetch_dg_catalogue(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     url = base_url.rstrip("/") + RULES_PATH
-    catalogue: dict[str, dict[str, str]] = {}
+    catalogue: dict[str, dict] = {}
     cursor: str | None = None
     try:
         with httpx.Client(timeout=timeout, headers=headers) as client:

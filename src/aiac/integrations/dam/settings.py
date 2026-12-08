@@ -12,6 +12,11 @@ DAM and the data check:
 - ``DG_API_URL``: data governance's API, whose rule catalogue (``GET /risk/rules``) the data rules
   map onto. Default ``http://data-governance-ui.data-governance:8080``.
 - ``DG_API_TOKEN_FILE`` / ``DG_API_TOKEN``: the bearer dg's API takes, when it takes one. Unset.
+- ``DG_RULE_SCHEMA``: dg's rule schema (``policy.schema.json``), whose fields and enums the data
+  rules are written in: a path or an ``http(s)://`` URL. Default ``<DG_API_URL>/risk/rules/schema``.
+- ``DG_ENTITY_TYPES``: dg's entity list (``EntityTypesForTokenClassification_with_tags.csv``), the
+  entity types the data rules name: a path or an ``http(s)://`` URL. Default
+  ``<DG_API_URL>/risk/rules/entity-types``. A URL is read with ``DG_API_TOKEN`` when it is set.
 
 Kubernetes:
 
@@ -98,6 +103,8 @@ class Settings:
     retry_seconds: float
     dg_api_url: str
     dg_api_token: Secret
+    dg_rule_schema: str
+    dg_entity_types: str
     health_host: str
     health_port: int
     unreachable_loops: int
@@ -111,6 +118,7 @@ class Settings:
 
     @classmethod
     def from_env(cls, sa_namespace: Path = _SA_NAMESPACE) -> Settings:
+        dg_api_url = _env("DG_API_URL", "http://data-governance-ui.data-governance:8080").rstrip("/")
         return cls(
             dam_url=_env("AIAC_DAM_API_URL", "").rstrip("/"),
             dam_token=secret_from_env("AIAC_DAM_TOKEN"),
@@ -121,8 +129,10 @@ class Settings:
             state_configmap=_env("AIAC_DAM_STATE_CONFIGMAP", "mcp-policy-data"),
             poll_seconds=env_num("AIAC_DAM_POLL_SECONDS", 5.0, float, minimum=0.0, exclusive=True),
             retry_seconds=env_num("AIAC_DAM_RETRY_SECONDS", 60.0, float, minimum=0.0),
-            dg_api_url=_env("DG_API_URL", "http://data-governance-ui.data-governance:8080").rstrip("/"),
+            dg_api_url=dg_api_url,
             dg_api_token=secret_from_env("DG_API_TOKEN"),
+            dg_rule_schema=_env("DG_RULE_SCHEMA", f"{dg_api_url}/risk/rules/schema"),
+            dg_entity_types=_env("DG_ENTITY_TYPES", f"{dg_api_url}/risk/rules/entity-types"),
             health_host=_env("AIAC_DAM_HEALTH_HOST", "0.0.0.0"),
             health_port=env_num("AIAC_DAM_HEALTH_PORT", 8080, int, minimum=0),
             unreachable_loops=env_num("AIAC_DAM_UNREACHABLE_LOOPS", 3, int, minimum=1),
@@ -164,6 +174,7 @@ class Settings:
             "agent_namespace": self.agent_namespace, "state": f"{self.state_namespace}/{self.state_configmap}",
             "poll_seconds": self.poll_seconds, "retry_seconds": self.retry_seconds,
             "dg_api_url": self.dg_api_url, "dg_api_token": self.dg_api_token.source,
+            "dg_rule_schema": self.dg_rule_schema, "dg_entity_types": self.dg_entity_types,
             "health": f"{self.health_host}:{self.health_port}",
             "unreachable_loops": self.unreachable_loops, "org_policy_chars": len(self.org_policy),
             "org_policy_file": self.org_policy_file or None, "keycloak_url": self.keycloak_url,

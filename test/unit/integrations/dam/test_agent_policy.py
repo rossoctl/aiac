@@ -11,8 +11,8 @@ import sys
 
 import pytest
 
-from aiac.agent.company_policy import DataRule, RoleRule, Split
-from aiac.agent.company_policy.models import Quote
+from aiac.agent.company_policy import DataRule, RoleRule, Unclear
+from aiac.agent.company_policy.models import Draft, Quote
 from aiac.integrations.dam import agent_policy as agent_module
 from aiac.integrations.dam.clients import DamApi, DataCheckApi
 from aiac.integrations.dam.log import LOGGER_NAME
@@ -39,15 +39,17 @@ CLOSE_OP = {"host": "api.githubcopilot.com", "tool": "issue_write", "operation":
 LABEL_OP = {"host": "api.githubcopilot.com", "tool": "issue_write", "operation": "label"}
 
 
-def answer_for(text: str) -> Split:
+def answer_for(text: str) -> Draft:
     """What the fake LLM finds in POLICY (and in any text that holds its sentences)."""
     rules: list = []
     if CLOSE in text:
         rules.append(RoleRule(text=CLOSE, kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"]))
     if LABEL in text:
         rules.append(RoleRule(text=LABEL, kind="grant", operations=["GitHub.issue_write.label"], roles=["developer"]))
-    data = [DataRule(text=DATA, dg_rules=["DG-001"])] if DATA in text else []
-    return Split(role_rules=rules, data_rules=data, unmatched=[] if rules or data else [text])
+    data = [DataRule(text=DATA, regulatory_tags=["PII"], destination_categories=["external"],
+                     destination_trust_level="UNTRUSTED_EXTERNAL", outcome="block")] if DATA in text else []
+    return Draft(role_rules=rules, data_rules=data,
+                 unclear=[] if rules or data else [Unclear(text=text, reason="no rule")])
 
 
 @pytest.fixture
@@ -56,7 +58,7 @@ def llm(monkeypatch):
     retry answers ``quote``); every call's facts are recorded, and ``error`` makes it fail."""
     box = {"answer": answer_for, "calls": [], "error": None, "quote": ""}
 
-    def call(messages, schema=Split):
+    def call(messages, schema=Draft):
         if box["error"] is not None:
             raise box["error"]
         if schema is Quote:
@@ -113,6 +115,10 @@ def test_an_agents_rules_reach_dam_and_its_data_rules_the_data_check_scoped_to_i
     # Split once, against that Agent alone: its own operations, and it as the only agent.
     (call,) = llm["calls"]
     assert call["text"] == POLICY and call["agents"] == {"workbench": "Works on issues."}
+    # In that Agent's scope: its data rules carry it.
+    assert call["policy_scope"] == {"kind": "agent", "processing_agents": ["workbench"]}
+    (rule,) = world["box"]["policies"]["agent-w"]["split"]["data_rules"]
+    assert rule["processing_agents"] == [{"agent_name": "workbench"}] and rule["source_text"] == DATA
     assert all(op.startswith("GitHub.") for op in call["operations"]) and "Tracker.issue_read" not in call[
         "operations"]
     assert call["roles"] == ["developer", "tester"]
@@ -125,7 +131,7 @@ def test_a_rule_naming_another_agent_or_its_operations_is_refused(world, dam, da
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     other = "The QA sign-off agent is used by testers only."
     theirs = "Only testers read the tracker."
-    llm["answer"] = lambda text: Split(role_rules=[
+    llm["answer"] = lambda text: Draft(role_rules=[
         RoleRule(text=other, kind="restrict", agents=["qa-signoff"], roles=["tester"]),
         RoleRule(text=theirs, kind="restrict", operations=["Tracker.issue_read"], roles=["tester"]),
         RoleRule(text=CLOSE, kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"])])
@@ -140,7 +146,7 @@ def test_a_rule_naming_another_agent_or_its_operations_is_refused(world, dam, da
 def test_grant_and_restrict_are_classified_and_an_unclear_kind_is_reported(world, dam, llm, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     vague = "Testers handle closing."
-    llm["answer"] = lambda text: Split(role_rules=[
+    llm["answer"] = lambda text: Draft(role_rules=[
         RoleRule(text=vague, kind="unclear", operations=["GitHub.issue_write.close"], roles=["tester"]),
         *answer_for(text).role_rules])
     saved(dam, "agent-w", f"{vague} {CLOSE} {LABEL}", 1)
@@ -223,7 +229,7 @@ def test_one_agents_failure_stops_no_other_agent(world, dam, data_check, llm, ca
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     saved(dam, "agent-w", POLICY, 1)
     saved(dam, "agent-q", CLOSE, 1)
-    llm["answer"] = lambda text: (_ for _ in ()).throw(RuntimeError("llm down")) if text == POLICY else Split(
+    llm["answer"] = lambda text: (_ for _ in ()).throw(RuntimeError("llm down")) if text == POLICY else Draft(
         role_rules=[RoleRule(text=CLOSE, kind="restrict", roles=["tester"])])
     world["step"]()
     assert dam.agent_rule_puts("agent-w") == [] and "agent-w" not in data_check.agents

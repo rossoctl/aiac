@@ -80,8 +80,10 @@ def test_the_catalogue_is_read_from_dgs_api_in_the_splits_shape(dg):
     url, fake = dg
     assert fetch_dg_catalogue(url) == {
         "DG-001": {"name": "pii_to_untrusted_external", "explanation": "PII to an untrusted destination.",
-                   "event_type": "external_sharing"},
-        "DG-007": {"name": "", "explanation": "", "event_type": ""},
+                   "event_type": "external_sharing", "data_items": [{"regulatory_tags": ["PII"]}],
+                   "data_destinations": [], "enforcement": "block"},
+        "DG-007": {"name": "", "explanation": "", "event_type": "", "data_items": [], "data_destinations": [],
+                   "enforcement": ""},
     }
     ((path, query, headers),) = fake.requests
     assert path == "/risk/rules" and query == {"limit": ["200"]}

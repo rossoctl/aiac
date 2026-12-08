@@ -5,7 +5,8 @@ For each Agent with Sentry on, its policy is read from DAM's internal Sentry API
 (``GET /internal/sentry/agents/{id}/policy``) and split with the same component as the company
 policy (``aiac.agent.company_policy``), scoped to that one Agent: its operations are the tools and
 operations of that Agent's own Connections, and the only agent it is given is that Agent, so a rule
-naming any other is refused (``checked``). Each role rule is a grant or a restrict.
+naming any other is refused (``checked``), and its scope is that Agent's (``agent_scope``), which its
+data rules carry. Each role rule is a grant or a restrict.
 
 - Its access rules go to DAM (``PUT /internal/sentry/agents/{id}/policy-rules``, with the policy's
   version and each rule's text, kind, operations and roles), which decides that Agent's calls from
@@ -43,6 +44,7 @@ from .company import (
     company_operations,
     comparable_operations,
     data_rules,
+    log_not_enforced,
     rule_operations,
     write_data_rules,
 )
@@ -55,6 +57,8 @@ class _Roles(Protocol):
 
 class _Catalogue(Protocol):
     def fetch(self) -> dict: ...
+
+    def vocabulary(self) -> company_policy.DgVocabulary: ...
 
 
 class _Store(Protocol):
@@ -123,7 +127,9 @@ def agent_policy(agent_id: str, agent: dict, connections: list[dict], entry: dic
             # An empty policy (version 0 among them) is no rules: no split, no LLM, no catalogue.
             if policy["text"].strip():
                 dg_rules = catalogue.fetch()
-                found = company_policy.split(policy["text"], ops, agents, realm_roles, dg_rules)
+                found = company_policy.split(policy["text"], ops, agents, realm_roles, dg_rules,
+                                             catalogue.vocabulary(), company_policy.agent_scope(agent["name"]),
+                                             policy_version=str(policy["version"]))
             else:
                 found = company_policy.Split()
         except Exception as err:  # noqa: BLE001 - dg unreachable or a failed split: the earlier rules hold
@@ -132,15 +138,20 @@ def agent_policy(agent_id: str, agent: dict, connections: list[dict], entry: dic
             log("agent-policy-failed", agent=agent_id, version=policy["version"], error=type(err).__name__,
                 detail=str(err)[:300])
             return
-        found = company_policy.checked(found, ops, agents, realm_roles, dg_rules)
-        entry = {"material": material, "version": policy["version"], "split": found.model_dump()}
+        found = company_policy.checked(found, ops, agents, realm_roles)
+        entry = {"material": material, "version": policy["version"], "split": found.model_dump(),
+                 "catalogue": dg_rules}
         policies[agent_id] = entry
         store.save_agent_policies(policies)
         log("agent-policy-split", agent=agent_id, version=policy["version"], role_rules=len(found.role_rules),
-            data_rules=len(found.data_rules), unmatched=found.unmatched)
+            data_rules=len(found.data_rules), unmatched=found.unmatched,
+            unclear=[u.model_dump() for u in found.unclear])
+        log_not_enforced("agent-data-rules-not-enforced", data_rules(found, dg_rules)[1], agent=agent_id,
+                         version=policy["version"])
     found = company_policy.Split.model_validate(entry["split"])
     write_agent_rules(dam, agent_id, policy, dam_agent_rules(found, where))
-    write_data_rules(data_check, entry["version"], data_rules(found), agent_id=agent_id)
+    write_data_rules(data_check, entry["version"], data_rules(found, entry.get("catalogue") or {})[0],
+                     agent_id=agent_id)
 
 
 def agent_policy_step(store: _Store, roles: _Roles, catalogue: _Catalogue, policies: dict, enforcing: dict,

@@ -76,7 +76,8 @@ class Service:
             dam=DamApi(settings.dam_url, settings.dam_token),
             data_check=DataCheckApi(settings.data_check_url, settings.data_check_token),
             roles=settings.realm_roles(),
-            catalogue=DgCatalogue(settings.dg_api_url, settings.dg_api_token),
+            catalogue=DgCatalogue(settings.dg_api_url, settings.dg_api_token, settings.dg_rule_schema,
+                                  settings.dg_entity_types),
             health=Health(settings.unreachable_loops),
         )
 

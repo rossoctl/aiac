@@ -26,18 +26,29 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
 2. **Company step** (`company.py`). Read the company security policy the operator writes in DAM
    (`GET /internal/sentry/company-policy`) and split it once per version
    (`aiac.agent.company_policy`) against the operations of the Connections above, the agents, the
-   realm roles and dg's rule catalogue (`company_policy.fetch_dg_catalogue`, dg's API). Role rules go
+   realm roles, dg's rule catalogue (`company_policy.fetch_dg_catalogue`, dg's API) and dg's rule
+   vocabulary (`company_policy.fetch_dg_vocabulary`: dg's rule schema `DG_RULE_SCHEMA` and entity
+   list `DG_ENTITY_TYPES`, each a path or a URL). Role rules go
    to DAM (`PUT /internal/sentry/company-rules`, each with its `kind`; a 409 stale version is left to
    the next loop), data rules to Sentry's data check (`PUT /v1/data-rules`; a newer version it holds
    is left alone). Each is written again, with no LLM, whenever its holder does not hold it (a rule
-   DAM holds with no kind counts as not held). When dg's catalogue cannot be read or the split fails,
-   DAM and the data check keep the earlier rules.
+   DAM holds with no kind counts as not held). When dg's catalogue or vocabulary cannot be read or
+   the split fails, DAM and the data check keep the earlier rules.
+
+   The split writes each data rule in dg's rule format, with `source_text` and `unless`
+   (lab-data-governance `docs/policy-text-rules.md`, #394). The data check still takes dg's
+   catalogue ids (`{text, dg_rules}`): a sentence whose rules are each a catalogue rule, field for
+   field, is written as those ids (`company.data_rules`); a sentence with any other rule is not
+   written to it, never in part, and is logged (`data-rules-not-enforced`,
+   `agent-data-rules-not-enforced`) until dg takes written rules itself. A split saved before rules
+   were written from text (`{text, dg_rules}`) is kept as it is.
 3. **Agent policy step** (`agent_policy.py`, s-and-p-team/dam#27). For each agent with Sentry on,
    read the policy its owner writes in DAM (`GET /internal/sentry/agents/{id}/policy`:
    `{agentId, text, version, rulesVersion, rules}`) and split it with the same component, scoped to
    that one agent: its operations are its own Connections' tools and operations, and the only agent
    it is given is itself, so a rule naming any other agent, or another agent's operation, is
-   unmatched.
+   unmatched. Its scope is that agent's (`company_policy.agent_scope`), which its data rules carry
+   as `processing_agents`.
    - Its access rules go to DAM (`PUT /internal/sentry/agents/{id}/policy-rules`,
      `{version, rules: [{text, kind, operations: [{host, tool, operation}], roles}]}`; no `agents`:
      the endpoint scopes them; no operations listed means every operation of the agent). A 409
@@ -51,7 +62,7 @@ One loop, every `AIAC_DAM_POLL_SECONDS`:
      roles, the agent's name and description (which the split is given) or the split's code change.
      Each holder is written again, with no LLM, whenever it does not hold the split's rules.
    - Fail closed per agent: when one agent's policy cannot be read or split (DAM refusing, dg's
-     catalogue unreadable, the LLM failing), DAM and the data check keep that agent's earlier rules,
+     catalogue or vocabulary unreadable, the LLM failing), DAM and the data check keep that agent's earlier rules,
      and a failed split is tried again after `AIAC_DAM_RETRY_SECONDS`. One agent's failure stops
      neither the other agents nor the company step, and a failing company step does not stop this
      one.
@@ -132,10 +143,12 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 `tools-not-read`, `rules-written`, `rules-rewritten`, `rules-rewrite-failed`, `dropped`,
 `company-policy-splitting`, `company-policy-split`, `company-policy-failed`,
 `company-policy-unavailable`, `company-rules-written`, `company-rules-stale`, `data-rules-written`,
-`data-rules-stale`, `agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
+`data-rules-stale`, `data-rules-not-enforced`, `agent-policy-splitting`, `agent-policy-split`, `agent-policy-rules-written`,
 `agent-policy-rules-stale`, `agent-data-rules-written`, `agent-data-rules-stale`,
+`agent-data-rules-not-enforced`,
 `agent-policy-failed`, `agent-policies-unavailable`, `loop-error`. Each `agent-*` event carries the
-`agent` id; `agent-policy-split` carries `role_rules`, `data_rules` and `unmatched`. No token or secret is ever logged.
+`agent` id; `company-policy-split` and `agent-policy-split` carry `role_rules`, `data_rules`,
+`unmatched` and `unclear` (each reported sentence with its reason). No token or secret is ever logged.
 
 ## Settings
 
@@ -147,6 +160,8 @@ One JSON object per line on stdout (`{"event": ..., ...}`), logger `aiac.integra
 | `AIAC_DAM_DATA_CHECK_TOKEN_FILE` / `AIAC_DAM_DATA_CHECK_TOKEN` | the bearer the data check takes for data rules | required |
 | `DG_API_URL` | dg's API, for its rule catalogue | `http://data-governance-ui.data-governance:8080` |
 | `DG_API_TOKEN_FILE` / `DG_API_TOKEN` | the bearer dg's API takes | unset |
+| `DG_RULE_SCHEMA` | dg's rule schema (`policy.schema.json`): a path or an `http(s)://` URL | `<DG_API_URL>/risk/rules/schema` (proposed; dg does not serve it yet) |
+| `DG_ENTITY_TYPES` | dg's entity list (`EntityTypesForTokenClassification_with_tags.csv`): a path or a URL | `<DG_API_URL>/risk/rules/entity-types` (proposed) |
 | `AIAC_DAM_AGENT_NAMESPACE` | the namespace of DAM's Agent resources | `platform-agents` |
 | `AIAC_DAM_STATE_NAMESPACE` | the namespace of the state ConfigMap | the pod's own, else `sentry-dam` |
 | `AIAC_DAM_STATE_CONFIGMAP` | the state ConfigMap | `mcp-policy-data` |

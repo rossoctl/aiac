@@ -42,7 +42,7 @@ def service(monkeypatch, dam: FakeDam, data_check: FakeDataCheck, kube: FakeKube
     (it records each text it is given in ``service.splits``)."""
     set_env(monkeypatch, AIAC_DAM_UNREACHABLE_LOOPS=str(unreachable_loops), **env)
     splits: list[str] = []
-    monkeypatch.setattr(company_policy, "split", lambda text, *a: splits.append(text) or company_policy.Split())
+    monkeypatch.setattr(company_policy, "split", lambda text, *a, **k: splits.append(text) or company_policy.Split())
     settings = Settings.from_env()
     svc = Service(settings=settings, kube=kube, store=kube, dam=DamApi(dam_url or dam.url, TOKEN),
                   data_check=DataCheckApi(data_check.url, DATA_RULES_TOKEN), roles=FakeRealmRoles(),

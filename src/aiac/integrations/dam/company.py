@@ -8,8 +8,14 @@ where, never go to DAM: they go to Sentry's data check (``PUT /v1/data-rules``),
 asks about each call's data and which holds them in memory, so they are written again whenever it
 does not hold them, as after a restart.
 
+The split writes data rules in dg's rule format. The data check takes dg's catalogue rule ids
+(``{text, dg_rules}``), so each sentence whose rules are all catalogue rules, field for field, is
+written as their ids (``data_rules``); a sentence with any other rule is not written to it and is
+logged (``data-rules-not-enforced``) until dg takes written rules itself.
+
 The split is matched against the realm's roles, read through aiac's identity-provider layer
-(``aiac.idp.realm_roles.RealmRoles``), and against dg's rule catalogue, read from dg's API.
+(``aiac.idp.realm_roles.RealmRoles``), against dg's rule catalogue, read from dg's API, and against
+dg's rule vocabulary (its schema and entity list), read from a path or a URL.
 """
 
 from __future__ import annotations
@@ -103,10 +109,46 @@ def write_company_rules(dam: DamApi, policy: dict, rules: list[dict]) -> bool:
     return True
 
 
-def data_rules(found: company_policy.Split) -> list[dict]:
-    """The split's data rules as the data check takes them: each sentence and the dg catalogue
-    rules it maps onto."""
-    return [{"text": r.text, "dg_rules": sorted(set(r.dg_rules))} for r in found.data_rules]
+def _as_set(value: object) -> object:
+    """A rule's field in an order-free form: each list a set, each object a sorted tuple of its items."""
+    if isinstance(value, list):
+        return frozenset(_as_set(v) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((k, _as_set(v)) for k, v in value.items()))
+    return value
+
+
+def same_as_catalogue(rule: dict, catalogue: dict) -> str | None:
+    """The id of dg's catalogue rule a written rule is, field for field, or None: the same data and
+    destinations, the same enforcement, the catalogue rule's event type or none, and no exception or
+    state of the data the catalogue rule does not have. An agent's own scope is not compared: the
+    data check scopes an Agent's rules by its endpoint."""
+    if rule.get("unless") or rule.get("data_lineage"):
+        return None
+    for rule_id, fields in catalogue.items():
+        if (_as_set(rule.get("data_items") or []) == _as_set(fields.get("data_items") or [])
+                and _as_set(rule.get("data_destinations") or []) == _as_set(fields.get("data_destinations") or [])
+                and (rule.get("rule_decision") or {}).get("enforcement_type") == (fields.get("enforcement") or "block")
+                and rule.get("event_type") in (None, fields.get("event_type"))):
+            return rule_id
+    return None
+
+
+def data_rules(found: company_policy.Split, catalogue: dict) -> tuple[list[dict], list[str]]:
+    """The split's data rules as the data check takes them: each sentence and the dg catalogue rules
+    it is (``same_as_catalogue``), as before rules were written from text; and the sentences the
+    data check cannot enforce yet, whose rules are not all catalogue rules. A sentence is written
+    whole or not at all, never in part. A split saved before rules were written from text holds
+    ``{text, dg_rules}`` already, and is kept as it is."""
+    by_sentence: dict[str, list[str | None]] = {}
+    for rule in found.data_rules:
+        if "dg_rules" in rule:
+            by_sentence.setdefault(rule["text"], []).extend(rule["dg_rules"])
+        else:
+            by_sentence.setdefault(rule["source_text"], []).append(same_as_catalogue(rule, catalogue))
+    rules = [{"text": text, "dg_rules": sorted(set(ids))} for text, ids in by_sentence.items()
+             if ids and None not in ids]
+    return rules, [text for text, ids in by_sentence.items() if not ids or None in ids]
 
 
 def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict], agent_id: str | None = None) -> bool:
@@ -133,18 +175,34 @@ def write_data_rules(data_check: DataCheckApi, version: int, rules: list[dict], 
 
 
 class DgCatalogue:
-    """dg's rule catalogue, read from dg's API (``company_policy.fetch_dg_catalogue``)."""
+    """dg, as the split reads it: its rule catalogue, from dg's API (``company_policy.fetch_dg_catalogue``),
+    and its rule vocabulary, its schema and entity list, each from a path or a URL
+    (``company_policy.fetch_dg_vocabulary``)."""
 
-    def __init__(self, base_url: str, token: Secret | None = None) -> None:
+    def __init__(self, base_url: str, token: Secret | None = None, schema_source: str = "",
+                 entities_source: str = "") -> None:
         self.base_url = base_url
         self._token = token
+        self.schema_source = schema_source
+        self.entities_source = entities_source
 
     def __repr__(self) -> str:
-        return f"DgCatalogue({self.base_url!r})"
+        return f"DgCatalogue({self.base_url!r}, {self.schema_source!r}, {self.entities_source!r})"
+
+    def _bearer(self) -> str | None:
+        return (self._token.value() if self._token is not None else "") or None
 
     def fetch(self) -> dict:
-        token = self._token.value() if self._token is not None else ""
-        return company_policy.fetch_dg_catalogue(self.base_url, token=token or None)
+        return company_policy.fetch_dg_catalogue(self.base_url, token=self._bearer())
+
+    def vocabulary(self) -> company_policy.DgVocabulary:
+        return company_policy.fetch_dg_vocabulary(self.schema_source, self.entities_source, token=self._bearer())
+
+
+def log_not_enforced(event: str, texts: list[str], **scope: object) -> None:
+    """The data sentences the data check cannot enforce yet, logged so they are not silently lost."""
+    if texts:
+        log(event, **scope, sentences=texts)
 
 
 def company_step(store: StateStore, roles: RealmRoles, catalogue: DgCatalogue, state: dict,
@@ -168,19 +226,23 @@ def company_step(store: StateStore, roles: RealmRoles, catalogue: DgCatalogue, s
         realm_roles = roles.role_names()
         try:
             dg_rules = catalogue.fetch()
-            found = company_policy.split(policy["text"], ops, agents, realm_roles, dg_rules)
+            found = company_policy.split(policy["text"], ops, agents, realm_roles, dg_rules, catalogue.vocabulary(),
+                                         policy_version=str(policy["version"]))
         except Exception as err:  # noqa: BLE001 - dg unreachable or a failed split: the earlier rules hold
             log("company-policy-failed", version=policy["version"], error=type(err).__name__, detail=str(err)[:300])
             return state
-        found = company_policy.checked(found, ops, agents, realm_roles, dg_rules)
-        state = {"material": material, "version": policy["version"], "split": found.model_dump()}
+        found = company_policy.checked(found, ops, agents, realm_roles)
+        state = {"material": material, "version": policy["version"], "split": found.model_dump(),
+                 "catalogue": dg_rules}
         store.save_company(state)
         log("company-policy-split", version=policy["version"], role_rules=len(found.role_rules),
-            data_rules=len(found.data_rules), unmatched=found.unmatched)
+            data_rules=len(found.data_rules), unmatched=found.unmatched,
+            unclear=[u.model_dump() for u in found.unclear])
+        log_not_enforced("data-rules-not-enforced", data_rules(found, dg_rules)[1], version=policy["version"])
     if state.get("version") != policy["version"]:
         state = {**state, "version": policy["version"]}  # the same text saved again: the split holds
         store.save_company(state)
     found = company_policy.Split.model_validate(state["split"])
     write_company_rules(dam, policy, dam_company_rules(found, names, where))
-    write_data_rules(data_check, state["version"], data_rules(found))
+    write_data_rules(data_check, state["version"], data_rules(found, state.get("catalogue") or {})[0])
     return state

@@ -248,16 +248,25 @@ class FakeRealmRoles:
 
 
 class FakeCatalogue:
-    """dg's catalogue, as ``company.DgCatalogue`` gives it."""
+    """dg's catalogue and rule vocabulary, as ``company.DgCatalogue`` gives them."""
 
     def __init__(self, rules: dict | None = None, error: Exception | None = None) -> None:
-        self.rules = {"DG-001": {}} if rules is None else rules
+        from test.unit.agent.company_policy.vocabulary import DG_001, VOCABULARY
+
+        self.rules = {"DG-001": DG_001} if rules is None else rules
         self.error = error
+        self.vocabulary_error: Exception | None = None
+        self._vocabulary = VOCABULARY
 
     def fetch(self) -> dict:
         if self.error is not None:
             raise self.error
         return self.rules
+
+    def vocabulary(self):
+        if self.vocabulary_error is not None:
+            raise self.vocabulary_error
+        return self._vocabulary
 
 
 def cr(agent_id: str, description: str = WORKBENCH, **spec) -> dict:

@@ -10,7 +10,7 @@ NAMES = list(ENV) + [
     "AIAC_DAM_STATE_NAMESPACE", "AIAC_DAM_STATE_CONFIGMAP", "AIAC_DAM_POLL_SECONDS", "AIAC_DAM_RETRY_SECONDS",
     "AIAC_DAM_HEALTH_HOST", "AIAC_DAM_HEALTH_PORT", "AIAC_DAM_UNREACHABLE_LOOPS", "AIAC_ORG_POLICY",
     "AIAC_ORG_POLICY_FILE", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET_FILE", "DG_API_URL",
-    "DG_API_TOKEN", "DG_API_TOKEN_FILE",
+    "DG_API_TOKEN", "DG_API_TOKEN_FILE", "DG_RULE_SCHEMA", "DG_ENTITY_TYPES",
 ]
 
 
@@ -29,6 +29,10 @@ def test_the_defaults(monkeypatch, tmp_path):
     assert (s.org_policy, s.org_policy_file) == ("", "")
     assert (s.keycloak_realm, s.keycloak_client_id) == ("platform", "sentry-policy")
     assert s.dg_api_url == "http://data-governance-ui.data-governance:8080" and not s.dg_api_token.is_set
+    # dg's rule vocabulary: its schema and entity list, from dg's API unless a path or a URL is given.
+    assert (s.dg_rule_schema, s.dg_entity_types) == (
+        "http://data-governance-ui.data-governance:8080/risk/rules/schema",
+        "http://data-governance-ui.data-governance:8080/risk/rules/entity-types")
     assert s.problems() == [
         "AIAC_DAM_API_URL is not set", "AIAC_DAM_TOKEN_FILE or AIAC_DAM_TOKEN is not set",
         "AIAC_DAM_DATA_CHECK_TOKEN_FILE or AIAC_DAM_DATA_CHECK_TOKEN is not set", "KEYCLOAK_URL is not set",
@@ -55,6 +59,11 @@ def test_values_secret_files_and_bad_numbers(monkeypatch, tmp_path):
     s = Settings.from_env(sa_namespace=tmp_path / "none")
     assert s.problems() == []
     assert s.dam_url == "http://dam:4003" and s.dg_api_url == "http://dg:8080"
+    assert s.dg_rule_schema == "http://dg:8080/risk/rules/schema"
+    set_env(monkeypatch, DG_RULE_SCHEMA="/etc/dg/policy.schema.json", DG_ENTITY_TYPES="https://dg.example/e.csv")
+    assert (Settings.from_env(sa_namespace=tmp_path / "none").dg_rule_schema,
+            Settings.from_env(sa_namespace=tmp_path / "none").dg_entity_types) == (
+        "/etc/dg/policy.schema.json", "https://dg.example/e.csv")
     assert s.dam_token.value() == "file-token-81bd", "the file wins over AIAC_DAM_TOKEN"
     assert (s.poll_seconds, s.retry_seconds, s.health_port, s.unreachable_loops) == (5.0, 5.0, 9090, 3)
 
