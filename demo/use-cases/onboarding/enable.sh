@@ -31,7 +31,6 @@
 #   CLUSTER_NAME        kind cluster name                          (default: rossoctl)
 #   AIAC_NAMESPACE       namespace for the AIAC stack + broker       (default: aiac-system)
 #   CONTAINER_RUNTIME    docker | podman                             (default: auto-detect)
-#   SENTRY_DIR           s-and-p-team/sentry checkout the images install (default: ../sentry-core)
 #   OPENAI_SECRET_NS     namespace holding the OpenAI key to reuse   (default: team1)
 #   OPENAI_SECRET_NAME   name of that Secret ('apikey' data key)     (default: openai-secret)
 #   LLM_BASE_URL         AIAC Policy Rules Builder LLM endpoint      (default: https://api.openai.com/v1)
@@ -46,8 +45,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AIAC_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# A checkout of s-and-p-team/sentry, the core the images built from src/ install (s-and-p-team/sentry#14).
-SENTRY_DIR="${SENTRY_DIR:-$AIAC_DIR/../sentry-core}"
 
 CLUSTER_NAME="${CLUSTER_NAME:-rossoctl}"
 AIAC_NAMESPACE="${AIAC_NAMESPACE:-aiac-system}"
@@ -169,11 +166,7 @@ step_stack() {
       echo "==> [stack] '${image}' already present locally, skipping build (--rebuild to force)"
     else
       echo "==> [stack] Building '${image}' from ${context} (${dockerfile})"
-      # The images built from src/ install sentry (s-and-p-team/sentry#14) from the named build
-      # context `sentry` (k8s/aiac-deployment-guide.md, step 1); the IdP config service needs none.
-      local sentry_context=()
-      [ "$context" = "src" ] && sentry_context=(--build-context "sentry=${SENTRY_DIR}")
-      ( cd "$AIAC_DIR" && "$CONTAINER_RUNTIME" build ${sentry_context[@]+"${sentry_context[@]}"} -t "$image" -f "$dockerfile" "$context" )
+      ( cd "$AIAC_DIR" && "$CONTAINER_RUNTIME" build -t "$image" -f "$dockerfile" "$context" )
     fi
     load_image_to_kind "$image"
   done
