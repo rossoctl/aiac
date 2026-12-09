@@ -6,3 +6,6 @@ uvicorn[standard]
 # a surprise 37.x from silently changing SSA/CR behavior. Bump deliberately.
 kubernetes>=36.0.3,<37
 pydantic
+# sentry's core models and logging (s-and-p-team/sentry#14), from the `sentry` build context the
+# Dockerfile copies to /sentry.
+sentry @ file:///sentry

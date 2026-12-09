@@ -5,6 +5,12 @@ description = "AIAC — IdP configuration, PDP policy writer, and policy store s
 requires-python = ">=3.12"
 # Runtime dependencies — union of the per-service requirements.txt files under src/aiac/.
 dependencies = [
+    # sentry: the platform-free core (the policy split, the rules builder, the LLM client, the core
+    # models, the realm roles). aiac's old module paths re-export it (s-and-p-team/sentry#14). The
+    # llm and rules-builder extras bring langchain-openai, tenacity and langgraph. For now a local
+    # editable path ([tool.uv.sources] below); a git dependency on the public s-and-p-team/sentry
+    # once it is pushed.
+    "sentry[llm,rules-builder]",
     "fastapi",
     "uvicorn[standard]",
     "pydantic",
@@ -17,7 +23,7 @@ dependencies = [
     "langgraph",
     "langchain-openai",
     # chromadb: reserved for the not-yet-wired Phase-2 ChromaDB RAG policy source
-    # (src/aiac/agent/policy_rules_builder/policy_source.py) — declared but never
+    # (sentry.rules_builder.policy_source, formerly src/aiac/agent/policy_rules_builder/policy_source.py) — declared but never
     # imported/instantiated. Open advisories (GHSA-f4j7-r4q5-qw2c, GHSA-36p7-vc44-83pf,
     # GHSA-2wm9-hf6c-p5cr, GHSA-xph7-9rjv-w5fr) all require running the ChromaDB HTTP
     # server (the code-injection pair also needs trust_remote_code=true); AIAC runs no
@@ -39,6 +45,11 @@ test = [
     # when httpx2 is absent. Test-only — the services still ship httpx 0.28.1.
     "httpx2>=2.13.1",
 ]
+
+[tool.uv.sources]
+# A sibling checkout of s-and-p-team/sentry, installed editable by `uv sync`. Becomes
+# `sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "..." }` once it is pushed.
+sentry = { path = "../sentry-core", editable = true }
 
 [tool.uv]
 # cryptography is a transitive dep (jwcrypto -> python-keycloak). Floor it at

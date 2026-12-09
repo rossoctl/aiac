@@ -1,3 +1,6 @@
 fastapi
 uvicorn[standard]
 pydantic
+# sentry's core models and logging (s-and-p-team/sentry#14), from the `sentry` build context the
+# Dockerfile copies to /sentry.
+sentry @ file:///sentry

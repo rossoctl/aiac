@@ -10,3 +10,6 @@ python-dotenv
 kubernetes
 nats-py
 httpx==0.28.1
+# sentry with the LLM client and the rules builder (s-and-p-team/sentry#14), from the `sentry` build
+# context the Dockerfile copies to /sentry.
+sentry[llm,rules-builder] @ file:///sentry
