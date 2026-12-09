@@ -38,7 +38,9 @@ from aiac.agent.uc.onboarding.policy_builder import builder
 from aiac.idp.configuration.models import Role as RoleModel
 from aiac.idp.configuration.models import RoleKind, Scope, Service, ServiceType, Subject
 
-_SEAM = "aiac.agent.policy_rules_builder.graph._structured_call"
+# The real module: a patch on aiac's re-export (aiac.agent.policy_rules_builder.graph) would not
+# reach the code (s-and-p-team/sentry#14).
+_SEAM = "sentry.rules_builder.graph._structured_call"
 
 FOCUS_ID = "svc-focus"
 OTHER_ID = "svc-other"
@@ -103,7 +105,7 @@ def test_clean_policy_over_one_entity_is_no_conflict():
     focus = _service(FOCUS_ID, scopes=[_scope("reports", service_id=FOCUS_ID)])
     other = _service(OTHER_ID, roles=[_role("intern", kind=RoleKind.AGENT)])
 
-    def se(schema, messages):
+    def se(schema, messages, *, settings=None):
         if schema is ScopeSelection:
             return ScopeSelection(roles_with_access_names=["intern"], reasoning="ok")
         if schema is AuditVerdict:
@@ -129,7 +131,7 @@ def test_all_conflicts_reported_first_conflict_does_not_abort():
     )
     other = _service(OTHER_ID, roles=[_role("intern", kind=RoleKind.AGENT)])
 
-    def se(schema, messages):
+    def se(schema, messages, *, settings=None):
         if schema is ScopeSelection:
             return ScopeSelection(
                 roles_with_access_names=["intern"],
@@ -169,7 +171,7 @@ def test_nonconverging_entity_is_unevaluated_and_not_no_conflict():
     focus = _service(FOCUS_ID, scopes=[_scope("reports", service_id=FOCUS_ID)])
     other = _service(OTHER_ID, roles=[_role("intern", kind=RoleKind.AGENT)])
 
-    def se(schema, messages):
+    def se(schema, messages, *, settings=None):
         if schema is ScopeSelection:
             return ScopeSelection(roles_with_access_names=["intern"], reasoning="r")
         if schema is AuditVerdict:
@@ -197,7 +199,7 @@ def test_mixed_evaluated_and_unevaluated_is_incomplete():
     )
     other = _service(OTHER_ID, roles=[_role("intern", kind=RoleKind.AGENT)])
 
-    def se(schema, messages):
+    def se(schema, messages, *, settings=None):
         if schema is ScopeSelection:
             return ScopeSelection(roles_with_access_names=["intern"], reasoning="r")
         if schema is AuditVerdict:
@@ -220,7 +222,7 @@ def test_mixed_evaluated_and_unevaluated_is_incomplete():
 def test_zero_focal_entities_is_incomplete_never_no_conflict():
     focus = _service(FOCUS_ID)  # no own scopes, TOOL => no role-focal runs, no candidates
 
-    def se(schema, messages):  # pragma: no cover - must never be reached
+    def se(schema, messages, *, settings=None):  # pragma: no cover - must never be reached
         raise AssertionError("no focal entities => the LLM seam must never be called")
 
     report = _run("Any candidate policy.", services=[focus], side_effect=se)
@@ -247,7 +249,7 @@ def test_agent_service_runs_scope_and_role_focal_entities():
     )
     seen_schemas = []
 
-    def se(schema, messages):
+    def se(schema, messages, *, settings=None):
         seen_schemas.append(schema)
         if schema is ScopeSelection:
             return ScopeSelection(roles_with_access_names=["github.agent"], reasoning="ok")
@@ -330,7 +332,7 @@ def test_survey_and_builder_hand_the_same_pairs_including_the_shared_self_pair()
 # 6 — resolver pre-survey HTTP boundary propagates (unknown service / IdP down).#
 # --------------------------------------------------------------------------- #
 def test_unknown_service_raises_404():
-    def se(schema, messages):  # pragma: no cover - resolution fails before any LLM turn
+    def se(schema, messages, *, settings=None):  # pragma: no cover - resolution fails before any LLM turn
         raise AssertionError("unreachable")
 
     with pytest.raises(HTTPException) as ei:

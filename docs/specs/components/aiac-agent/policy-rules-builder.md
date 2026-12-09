@@ -2,6 +2,11 @@
 
 ## Description
 
+> The PRB's code lives in sentry, `sentry.rules_builder` (s-and-p-team/sentry#14);
+> `aiac.agent.policy_rules_builder` re-exports it, and keeps only `diagnostic_survey`. A test patches
+> sentry's module (for example `sentry.rules_builder.graph._structured_call`): a patch on the
+> re-export does not reach the code.
+
 The **Policy Rules Builder** (PRB) is a shared module at `agent/policy_rules_builder/`. It
 exposes two module-level functions that producing sub-agents call directly. Each function
 internally runs a LangGraph `StateGraph`; callers are decoupled from LangGraph mechanics. The

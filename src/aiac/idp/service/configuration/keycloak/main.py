@@ -153,7 +153,7 @@ def _build_scope_owner_index(admin: "KeycloakAdmin") -> dict[str, list[str]]:
 def _is_aiac_managed(attributes: dict | None) -> bool:
     """True when a Keycloak role/scope carries the ``aiac.managed`` provisioning marker.
     Realm-role attribute values are lists of strings; client-scope values are plain strings —
-    tolerate both (mirrors ``_is_aiac_managed`` in ``aiac.idp.configuration.models``)."""
+    tolerate both (mirrors ``_is_aiac_managed`` in ``sentry.models``)."""
     value = (attributes or {}).get(_AIAC_MANAGED_ATTRIBUTE)
     if isinstance(value, list):
         return "true" in value

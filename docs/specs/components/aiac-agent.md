@@ -383,8 +383,9 @@ src/aiac/
     │   └── start.py                    ← run_start_sequence (start check #4 D30, the resync D28)
     ├── eventbus/                       ← consumer.py (NATS consumer, lifespan); stream.py (stream/consumer config, ensure_stream, ensure_consumer)
     ├── init/                           ← wait_and_provision.py (aiac-init container: health gates + stream provisioning)
-    ├── llm.py                          ← shared LLM seam (client, retry, sanitized LLM errors) for the PRB and the Policy Digester
-    ├── policy_digester/                ← Policy Digester (digest.py, prompts.py)
+    ├── llm.py                          ← re-export of sentry.llm (s-and-p-team/sentry#14): the shared LLM seam (client, retry, sanitized LLM errors)
+    ├── company_policy/                 ← re-export of sentry.policy_split, the company-policy split (s-and-p-team/sentry#14)
+    ├── policy_digester/                ← re-export of sentry.policy_digester, the Policy Digester (s-and-p-team/sentry#14)
     ├── shared/                         ← flatten_role (roles.py); focal_entities.py (resolve_focal_entities — shared by live build() + diagnostic; skips the roles and scopes of every disabled service, except the focus service; gives each candidate role, and each child of a composite own role, the full copy of its role with its kind from the catalog ownership); error_logging.py (log_by_type — per-persona named-logger router); env.py (env_num — tolerant numeric env knobs of the onboarding waits, the MCP discovery timeout and the NATS nak delay)
     ├── uc/
     │   ├── offboarding/
@@ -399,9 +400,10 @@ src/aiac/
     │   │   └── rebuild.py              ← stub: rebuild_policy() returns ([], True); TBD internals
     │   └── role_update/
     │       └── role.py                 ← stub: update_role(role_id) returns ([], True)
-    └── policy_rules_builder/           ← shared; called by the Service Policy Builder (Build and Role sub-agent: not built yet)
-        ├── diagnostic.py               ← parallel diagnostic assembly (START-seeds-text, _audit_diagnostic record-not-raise, terminal _explain)
-        └── diagnostic_models.py        ← ConflictReport + conflict/unevaluated row models
+    └── policy_rules_builder/           ← re-exports of sentry.rules_builder (s-and-p-team/sentry#14); called by the Service Policy Builder
+        ├── diagnostic.py               ← re-export: parallel diagnostic assembly (START-seeds-text, _audit_diagnostic record-not-raise, terminal _explain)
+        ├── diagnostic_models.py        ← re-export: ConflictReport + conflict/unevaluated row models
+        └── diagnostic_survey.py        ← aiac's own: the survey over a service's focal entities, from the IdP configuration service
 ```
 
 Docker build command (run from repo root):
