@@ -18,8 +18,9 @@ class _Calls(list):
 def stub_prb(monkeypatch):
     """The PRB's LLM call: each scope of ``fakes.DECIDED`` with its effect, basis and limit, no rule
     for the rest. Each call records its scopes and the policy text the PRB would read."""
-    from aiac.agent.policy_rules_builder import graph
-    from aiac.agent.policy_rules_builder.policy_source import get_policy_source
+    from sentry.rules_builder import graph
+    from sentry.rules_builder.policy_source import get_policy_source
+
     from aiac.policy.model.models import PolicyRule, RuleEffect
 
     calls = _Calls()

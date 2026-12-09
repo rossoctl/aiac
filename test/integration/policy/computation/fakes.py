@@ -27,8 +27,8 @@ import uuid
 from urllib.parse import quote
 
 from fastapi.testclient import TestClient
+from sentry.rules_builder.graph import AuditVerdict, RoleSelection, ScopeSelection
 
-from aiac.agent.policy_rules_builder.graph import AuditVerdict, RoleSelection, ScopeSelection
 from aiac.idp.configuration.models import Role, Scope, Service, ServiceType, Subject
 from aiac.pdp.service.policy.opa import main as writer
 from aiac.pdp.service.policy.opa.rego import identity_ref
@@ -343,7 +343,7 @@ class FakeLlm:
         self.decisions = decisions
         self.prompts: list[str] = []
 
-    def __call__(self, schema, messages):
+    def __call__(self, schema, messages, *, settings=None):
         prompt = messages[-1].content
         self.prompts.append(prompt)
         if schema is AuditVerdict:

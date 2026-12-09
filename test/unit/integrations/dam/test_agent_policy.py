@@ -28,7 +28,8 @@ from test.unit.integrations.dam.fakes import (
 )
 from test.unit.integrations.dam.helpers import service
 
-SEAM = sys.modules["aiac.agent.company_policy.split"]
+# The split's real module: a patch on aiac's re-export would not reach it (s-and-p-team/sentry#14).
+SEAM = sys.modules["sentry.policy_split.split"]
 
 CLOSE = "Only testers close an issue from this agent."
 LABEL = "Developers may label issues."
@@ -58,7 +59,7 @@ def llm(monkeypatch):
     retry answers ``quote``); every call's facts are recorded, and ``error`` makes it fail."""
     box = {"answer": answer_for, "calls": [], "error": None, "quote": ""}
 
-    def call(messages, schema=Draft):
+    def call(messages, schema=Draft, *, settings=None):
         if box["error"] is not None:
             raise box["error"]
         if schema is Quote:

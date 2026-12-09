@@ -3,7 +3,7 @@ for that Agent alone.
 
 For each Agent with Sentry on, its policy is read from DAM's internal Sentry API
 (``GET /internal/sentry/agents/{id}/policy``) and split with the same component as the company
-policy (``aiac.agent.company_policy``), scoped to that one Agent: its operations are the tools and
+policy (``sentry.policy_split``), scoped to that one Agent: its operations are the tools and
 operations of that Agent's own Connections, and the only agent it is given is that Agent, so a rule
 naming any other is refused (``checked``), and its scope is that Agent's (``agent_scope``), which its
 data rules carry. Each role rule is a grant or a restrict.
@@ -36,7 +36,9 @@ import json
 import time
 from typing import Protocol
 
-from aiac.agent import company_policy
+# The split is sentry's (s-and-p-team/sentry#14). Read from sentry.policy_split itself, not aiac's
+# re-export, so a patch on sentry's module reaches this code.
+import sentry.policy_split as company_policy
 
 from . import dg_rules
 from .clients import DamApi, DamError, DgApi

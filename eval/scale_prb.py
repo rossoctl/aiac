@@ -32,9 +32,11 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, TypeVar
 
+# The rules builder's real module (s-and-p-team/sentry#14): wrapping _precheck on aiac's re-export
+# would not reach the compiled graphs.
+import sentry.rules_builder.graph as _prb_graph_module
 from langchain_core.callbacks.usage import get_usage_metadata_callback
 
-import aiac.agent.policy_rules_builder.graph as _prb_graph_module
 from aiac.agent.policy_rules_builder.graph import ROLE_GRAPH, SCOPE_GRAPH, PolicyRulesBuilderBaseError
 from aiac.idp.configuration.models import Role, Scope
 from aiac.policy.model.models import PolicyRule
@@ -83,7 +85,7 @@ class PrecheckDrops:
 
 @contextmanager
 def capture_precheck_drops() -> Iterator[PrecheckDrops]:
-    """Temporarily wrap ``aiac.agent.policy_rules_builder.graph``'s module-level ``_precheck``
+    """Temporarily wrap ``sentry.rules_builder.graph``'s module-level ``_precheck``
     (restored in ``finally``, no on-disk production code touched) so every call it makes during
     the ``with`` block -- not just the ones that log something -- updates ``PrecheckDrops`` with
     exactly what that call dropped. A caller cannot see this from the result: by the time a PRB
@@ -104,8 +106,8 @@ def capture_precheck_drops() -> Iterator[PrecheckDrops]:
     the real ``_precheck`` and diffs its input against its actual output on each one.
 
     The compiled ``ROLE_GRAPH``/``SCOPE_GRAPH`` call ``_precheck`` by its bare module-global name
-    each time their ``precheck`` node runs (resolved from ``aiac.agent.policy_rules_builder.
-    graph``'s own namespace at call time, not bound into the closure when the graph was built), so
+    each time their ``precheck`` node runs (resolved from ``sentry.rules_builder.graph``'s
+    own namespace at call time, not bound into the closure when the graph was built), so
     patching that module attribute here is observed by graphs already compiled at import time --
     the same seam ``_build_llm`` in that module is already kept patchable for.
 

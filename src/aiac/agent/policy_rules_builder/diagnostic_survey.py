@@ -40,9 +40,9 @@ over an existing service. The same ``Configuration`` seam (``focal_entities._con
 """
 
 from fastapi import HTTPException
+from sentry.rules_builder.diagnostic import run_role_diagnostic, run_scope_diagnostic
+from sentry.rules_builder.diagnostic_models import ConflictReport
 
-from aiac.agent.policy_rules_builder.diagnostic import run_role_diagnostic, run_scope_diagnostic
-from aiac.agent.policy_rules_builder.diagnostic_models import ConflictReport
 from aiac.agent.shared import focal_entities as _focal_entities
 from aiac.agent.shared.focal_entities import resolve_focal_entities
 from aiac.agent.shared.roles import flatten_role

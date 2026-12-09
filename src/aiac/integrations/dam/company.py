@@ -1,7 +1,7 @@
 """The company step: the company security policy an operator writes in DAM, kept current as rules.
 
 The policy is read from DAM's internal Sentry API and split once per version into role rules and
-data rules (aiac's ``aiac.agent.company_policy``). The role rules, who may do what, go to DAM as its
+data rules (Sentry's policy split, ``sentry.policy_split``). The role rules, who may do what, go to DAM as its
 company rules (``PUT /internal/sentry/company-rules``), which DAM's own policy decides every call
 from; they are written again whenever DAM does not hold them. The data rules, which data may go
 where, never go to DAM: they go to dg, Sentry's data governance component, in dg's own rule format
@@ -21,7 +21,10 @@ import hashlib
 import json
 from pathlib import Path
 
-from aiac.agent import company_policy
+# The split is sentry's (s-and-p-team/sentry#14). Read from sentry.policy_split itself, not aiac's
+# re-export, so a patch on sentry's module reaches this code.
+import sentry.policy_split as company_policy
+
 from aiac.idp.realm_roles import RealmRoles
 from aiac.shared.secrets import Secret
 
@@ -31,7 +34,8 @@ from .log import log
 from .onboarding import scopes_of
 from .state import StateStore
 
-# The code that splits the company policy, aiac's component: a change to it splits the policy again.
+# The code that splits the company policy, sentry's ``sentry.policy_split`` (the installed package's
+# modules, not aiac's re-export stubs): a change to it splits the policy again.
 RENDER_COMPANY = "".join(p.read_text() for p in sorted(Path(company_policy.__file__).parent.glob("*.py")))
 
 

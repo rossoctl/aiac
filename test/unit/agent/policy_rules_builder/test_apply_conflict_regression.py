@@ -50,7 +50,7 @@ tolerant_client = TestClient(app, raise_server_exceptions=False)
 _BUILDER = "aiac.agent.uc.onboarding.policy_builder.builder"
 # The explain/LLM seam the enrichment pass runs through — patched here so the deterministic suite
 # never touches a live endpoint, and asserted NEVER called on a clean apply.
-_EXPLAIN_SEAM = "aiac.agent.policy_rules_builder.conflict_enrichment._explain_pair"
+_EXPLAIN_SEAM = "sentry.rules_builder.conflict_enrichment._explain_pair"
 # The Policy-Store read #2504 added to widen detection across services. Patched to [] in the
 # within-service cases below (no other services applied) so they need no live store and their
 # structural assertions are unchanged; the cross-service cases patch it to return applied rules.
@@ -107,10 +107,10 @@ def test_live_build_role_rules_still_raises_policy_contradiction():
     issues = Scope(id="s-iss", name="issues")
 
     with ExitStack() as stack:
-        stack.enter_context(patch("aiac.agent.policy_rules_builder.graph.get_policy_source", return_value=_Source()))
+        stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
         stack.enter_context(
             patch(
-                "aiac.agent.policy_rules_builder.graph._structured_call",
+                "sentry.rules_builder.graph._structured_call",
                 side_effect=[
                     RoleSelection(
                         granted_scope_names=["issues"],

@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from aiac.agent.policy_rules_builder.graph import _assemble_rules
+from sentry.rules_builder.graph import _assemble_rules
+
 from aiac.policy.model.models import PolicyRule
 
 

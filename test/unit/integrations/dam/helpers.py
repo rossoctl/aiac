@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from aiac.agent import company_policy
+import sentry.policy_split as company_policy
+
 from aiac.integrations.dam.clients import DamApi, DgApi
 from aiac.integrations.dam.health import Health
 from aiac.integrations.dam.service import Service

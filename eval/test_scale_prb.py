@@ -10,12 +10,13 @@ the default fast pass.
 
 from __future__ import annotations
 
-import aiac.agent.policy_rules_builder.graph as graph_module
+import sentry.rules_builder.graph as graph_module
+
 from eval.scale_prb import capture_precheck_drops
 
 
 def _state(selected: list[str], denied: list[str]) -> dict[str, list[str]]:
-    # The only two keys the real _precheck reads (aiac/agent/policy_rules_builder/graph.py).
+    # The only two keys the real _precheck reads (sentry/rules_builder/graph.py).
     return {"selected_names": selected, "denied_names": denied}
 
 

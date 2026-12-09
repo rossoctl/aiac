@@ -1,6 +1,6 @@
 """The data rules of a policy version, written to dg: the company security policy's and each Agent's.
 
-The split (``aiac.agent.company_policy``) writes each data sentence as rules of dg's own rule
+The split (``sentry.policy_split``) writes each data sentence as rules of dg's own rule
 format (lab-data-governance ``docs/policy-text-rules.md``), each quoting its sentence, and reports
 the sentences it could not write (``unclear``). The integration writes them to dg's API as one
 write per policy version and scope:
@@ -29,7 +29,9 @@ import json
 import time
 from typing import Any
 
-from aiac.agent import company_policy
+# The split is sentry's (s-and-p-team/sentry#14). Read from sentry.policy_split itself, not aiac's
+# re-export, so a patch on sentry's module reaches this code.
+import sentry.policy_split as company_policy
 
 from .clients import DamError, DgApi
 from .log import log

@@ -1,10 +1,12 @@
 import pytest
+import sentry.models
 from pydantic import ValidationError
 
+from aiac.idp.configuration import models as idp_models
 from aiac.idp.configuration.models import (
     Role,
-    RoleKind,
     Scope,
+    Service,
     ServiceType,
 )
 from aiac.policy.model.models import (
@@ -13,6 +15,9 @@ from aiac.policy.model.models import (
     RuleEffect,
     ServicePolicyModel,
 )
+
+# The core models (Role, RoleKind, Scope, RuleEffect, PolicyRule) and their tests are sentry's
+# (s-and-p-team/sentry#14); aiac tests its platform models and that it uses sentry's classes.
 
 
 def _role(id: str = "role-1", name: str = "admin") -> Role:
@@ -23,80 +28,25 @@ def _scope(id: str = "scope-1", name: str = "read") -> Scope:
     return Scope(id=id, name=name)
 
 
-# --- RoleKind enum + Role.kind / Role.actorIds (SPM redesign) ---
+# --- One class everywhere: aiac's model modules name sentry's core models ---
 
 
-def test_role_kind_values_mirror_service_type_style():
-    assert RoleKind.USER == "User"
-    assert RoleKind.AGENT == "Agent"
+def test_aiac_uses_sentrys_core_models():
+    assert idp_models.Role is sentry.models.Role
+    assert idp_models.RoleKind is sentry.models.RoleKind
+    assert idp_models.Scope is sentry.models.Scope
+    assert idp_models.AIAC_MANAGED_ATTRIBUTE == sentry.models.AIAC_MANAGED_ATTRIBUTE
+    assert PolicyRule is sentry.models.PolicyRule
+    assert RuleEffect is sentry.models.RuleEffect
 
 
-def test_role_accepts_kind_and_actor_ids():
-    role = Role(
-        id="r1",
-        name="weather-reader",
-        composite=False,
-        kind=RoleKind.AGENT,
-        actorIds=["weather-agent"],
+def test_a_service_holds_sentrys_roles_and_scopes():
+    service = Service.model_validate(
+        {"id": "u-1", "clientId": "team1/github-tool", "enabled": True,
+         "roles": [{"id": "r1", "name": "reader", "composite": False}], "scopes": [{"id": "s1", "name": "read"}]}
     )
-    assert role.kind == RoleKind.AGENT
-    assert role.actorIds == ["weather-agent"]
-
-
-def test_role_kind_and_actor_ids_round_trip():
-    role = Role(
-        id="r1",
-        name="reader",
-        composite=False,
-        kind=RoleKind.USER,
-        actorIds=["alice", "bob"],
-    )
-    restored = Role.model_validate(role.model_dump(mode="json"))
-    assert restored.kind == RoleKind.USER
-    assert restored.actorIds == ["alice", "bob"]
-
-
-def test_role_rejects_malformed_kind():
-    with pytest.raises(ValidationError):
-        Role(id="r1", name="reader", composite=False, kind="Bogus")
-
-
-def test_role_rejects_non_list_actor_ids():
-    with pytest.raises(ValidationError):
-        Role(
-            id="r1",
-            name="reader",
-            composite=False,
-            kind=RoleKind.USER,
-            actorIds="alice",
-        )
-
-
-# --- RuleEffect enum (ALLOW/DENY) ---
-
-
-def test_rule_effect_values_mirror_service_type_style():
-    assert RuleEffect.ALLOW == "Allow"
-    assert RuleEffect.DENY == "Deny"
-
-
-def test_rule_effect_serializes_as_string():
-    rule = PolicyRule(role=_role(), scope=_scope(), effect=RuleEffect.DENY)
-    assert rule.model_dump(mode="json")["effect"] == "Deny"
-
-
-# --- Scope.serviceId (SPM routing key) ---
-
-
-def test_scope_accepts_service_id():
-    scope = Scope(id="s1", name="read", serviceId="github-tool")
-    assert scope.serviceId == "github-tool"
-
-
-def test_scope_service_id_round_trip():
-    scope = Scope(id="s1", name="read", serviceId="github-tool")
-    restored = Scope.model_validate(scope.model_dump(mode="json"))
-    assert restored.serviceId == "github-tool"
+    assert type(service.roles[0]) is sentry.models.Role
+    assert type(service.scopes[0]) is sentry.models.Scope
 
 
 # --- ServicePolicyModel (persistent source of truth) ---
@@ -178,57 +128,7 @@ def test_service_policy_model_ignores_extra_fields():
     assert not hasattr(spm, "unknown_field")
 
 
-# --- PolicyRule construction ---
-
-
-def test_policy_rule_with_typed_role_and_scope():
-    role = _role()
-    scope = _scope()
-    rule = PolicyRule(role=role, scope=scope)
-    assert rule.role == role
-    assert rule.scope == scope
-
-
-def test_policy_rule_rejects_plain_str_role():
-    with pytest.raises(ValidationError):
-        PolicyRule(role="admin", scope=_scope())
-
-
-def test_policy_rule_rejects_plain_str_scope():
-    with pytest.raises(ValidationError):
-        PolicyRule(role=_role(), scope="read")
-
-
-def test_policy_rule_effect_defaults_to_allow():
-    rule = PolicyRule(role=_role(), scope=_scope())
-    assert rule.effect == RuleEffect.ALLOW
-
-
-def test_policy_rule_accepts_explicit_deny():
-    rule = PolicyRule(role=_role(), scope=_scope(), effect=RuleEffect.DENY)
-    assert rule.effect == RuleEffect.DENY
-
-
-def test_same_role_scope_coexists_as_allow_and_deny():
-    role = _role()
-    scope = _scope()
-    allow = PolicyRule(role=role, scope=scope, effect=RuleEffect.ALLOW)
-    deny = PolicyRule(role=role, scope=scope, effect=RuleEffect.DENY)
-    # Dedup identity is (role.id, scope.id, effect): differing only in effect keeps them distinct,
-    # so both survive side by side in a rule list.
-    assert allow != deny
-    rules = [allow, deny]
-    assert rules == [allow, deny]
-
-
 # --- extra='ignore' on the model types ---
-
-
-def test_policy_rule_ignores_extra_fields():
-    role = _role()
-    scope = _scope()
-    rule = PolicyRule.model_validate({"role": role.model_dump(), "scope": scope.model_dump(), "unknown": "x"})
-    assert not hasattr(rule, "unknown")
 
 
 def test_policy_model_ignores_extra_fields():

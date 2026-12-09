@@ -1,48 +1,14 @@
 from collections.abc import Callable
-from enum import Enum
 
-from typing import Literal
+from pydantic import BaseModel, ConfigDict
 
-from pydantic import BaseModel, ConfigDict, Field
+# ``PolicyRule`` and ``RuleEffect`` are sentry's core models (s-and-p-team/sentry#14); aiac keeps its
+# platform models, ``ServicePolicyModel`` and ``PolicyModel``.
+from sentry.models import PolicyRule, RuleEffect
 
 from aiac.idp.configuration.models import Role, Scope, ServiceType
 
-
-class RuleEffect(str, Enum):
-    """Tags a :class:`PolicyRule` as a grant (``Allow``) or a prohibition (``Deny``).
-
-    A string enum mirroring ``ServiceType`` / ``RoleKind`` style, so ``RuleEffect.ALLOW ==
-    "Allow"`` holds and it serializes as the string ``"Allow"`` / ``"Deny"``. A ``Deny`` rule is
-    a durable prohibition that subtracts from what the ``Allow`` rules grant (deny-overrides)."""
-
-    ALLOW = "Allow"
-    DENY = "Deny"
-
-
-class PolicyRule(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    role: Role
-    scope: Scope
-    # ``effect`` participates in dedup identity ``(role.id, scope.id, effect)`` so the same
-    # ``(role, scope)`` can coexist once as ``Allow`` and once as ``Deny``. Defaulting to
-    # ``Allow`` keeps existing allow-only producers working unchanged.
-    effect: RuleEffect = RuleEffect.ALLOW
-    # Decision provenance, set by the Policy Rules Builder's role-focal pass (``build_role_rules``)
-    # when the model returns it; ``None`` / ``False`` for every other producer. Excluded from
-    # serialization, so a stored ServicePolicyModel is unchanged: these explain one decision to the
-    # caller that asked for it, they are not part of the policy model.
-    # - ``basis``: the focal role's description words the rule rests on, verbatim (whitespace
-    #   collapsed): one or more of its sentences, a substring of the description.
-    # - ``basis_source``: how ``basis`` was found -- ``"quoted"`` (the model's quote, checked
-    #   verbatim), ``"sentence"`` (the quote was not verbatim, so the description sentences the model
-    #   numbered), ``"description"`` (neither held, so the whole description). Never a paraphrase.
-    # - ``limit``: the description itself explicitly forbids this action ("never", "doesn't"), as
-    #   opposed to a rule that only grants, or a deny the scenario policy states. Only a DENY is
-    #   ever a limit.
-    basis: str | None = Field(default=None, exclude=True)
-    basis_source: Literal["quoted", "sentence", "description"] | None = Field(default=None, exclude=True)
-    limit: bool = Field(default=False, exclude=True)
+__all__ = ["PolicyModel", "PolicyRule", "RuleEffect", "ServicePolicyModel"]
 
 
 class ServicePolicyModel(BaseModel):

@@ -216,6 +216,6 @@ A `*_FILE` name wins over the name without the suffix and is read again on each 
 and the destinations (`test_destinations.py`), against fakes of DAM, dg's API (its written rules
 and its destination catalogue), the Kubernetes side, the realm roles and dg's catalogue, with
 the Rules Builder's LLM call stubbed and a fake LLM at the split's seam. The split's own tests
-(`test/unit/agent/company_policy/test_split.py`) cover the kind and its refusal; its live-LLM test
+(sentry's `tests/policy_split/test_split.py`; the split moved to sentry, s-and-p-team/sentry#14) cover the kind and its refusal; its live-LLM test
 (`-m llm`) checks "Only testers close an issue" is a restrict and "Developers and testers may ...
 label them" a grant. One live-LLM test (`-m llm`) runs the real Rules Builder on the built-in policy.

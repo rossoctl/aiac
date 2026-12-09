@@ -98,8 +98,11 @@ def decide(agent: dict, connection: dict, policy: str) -> dict:
     host, tools and operations, as DAM's internal Sentry API lists them), against the organisation
     ``policy``, and return its decision document. Scopes are named ``<connection name>.<tool>``. A
     tool no rule mentions is denied."""
-    from aiac.agent.policy_rules_builder.graph import build_role_rules
-    from aiac.agent.policy_rules_builder.policy_source import policy_text
+    # The rules builder is sentry's (s-and-p-team/sentry#14): read from its own modules, so a patch on
+    # ``sentry.rules_builder.graph.build_role_rules`` reaches this call.
+    from sentry.rules_builder.graph import build_role_rules
+    from sentry.rules_builder.policy_source import policy_text
+
     from aiac.idp.configuration.models import Role, RoleKind, Scope
     from aiac.policy.model.models import RuleEffect
 

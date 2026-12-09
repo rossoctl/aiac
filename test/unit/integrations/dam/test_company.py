@@ -8,8 +8,8 @@ import json
 import logging
 
 import pytest
+import sentry.policy_split as company_policy
 
-from aiac.agent import company_policy
 from aiac.agent.company_policy.dg_rules import numbered
 from aiac.integrations.dam import company as company_module
 from aiac.integrations.dam.clients import DamApi, DgApi

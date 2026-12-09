@@ -2,14 +2,14 @@
 (the rule format, its parts and the enums a written rule uses, each with a few of dg's values) and
 an entity list in the shape of dg's ``EntityTypesForTokenClassification_with_tags.csv``.
 
-It is not a copy of dg's: it tests how the split reads and checks a vocabulary, not dg's content.
-The live scenario test reads dg's own files."""
+It is not a copy of dg's. The DAM tests' fake dg catalogue serves it. It came from aiac's company-policy
+tests, which moved to sentry with the split (``tests/policy_split/vocabulary.py``, s-and-p-team/sentry#14)."""
 
 from __future__ import annotations
 
 import json
 
-from aiac.agent.company_policy.dg_vocabulary import vocabulary_of
+from sentry.policy_split.dg_vocabulary import vocabulary_of
 
 
 def _enum(*values: str) -> dict:

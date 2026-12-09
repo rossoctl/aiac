@@ -301,7 +301,7 @@ class FakeCatalogue:
     """dg's catalogue and rule vocabulary, as ``company.DgCatalogue`` gives them."""
 
     def __init__(self, rules: dict | None = None, error: Exception | None = None) -> None:
-        from test.unit.agent.company_policy.vocabulary import DG_001, VOCABULARY
+        from test.unit.integrations.dam.vocabulary import DG_001, VOCABULARY
 
         self.rules = {"DG-001": DG_001} if rules is None else rules
         self.error = error

@@ -352,7 +352,7 @@ def test_live_the_qa_signoff_limit_falls_on_label_not_get_label(monkeypatch):
     missing = [k for k in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY") if not os.environ.get(k)]
     if missing:
         pytest.skip(f"no LLM endpoint: {', '.join(missing)} not set")
-    from aiac.agent.policy_rules_builder import graph
+    from sentry.rules_builder import graph
     monkeypatch.setattr(graph, "build_role_rules", REAL_BUILD_ROLE_RULES)
 
     agent = {"id": "qa-signoff", "name": "qa-signoff", "description": QA}
