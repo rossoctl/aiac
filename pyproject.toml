@@ -1,6 +1,7 @@
 [project]
 name = "aiac"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "AIAC — IdP configuration, PDP policy writer, and policy store services for Kagenti."
 requires-python = ">=3.12"
 # Runtime dependencies — union of the per-service requirements.txt files under src/aiac/.
