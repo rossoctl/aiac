@@ -56,7 +56,7 @@ requires-dist = [
     { name = "python-dotenv" },
     { name = "python-keycloak" },
     { name = "requests" },
-    { name = "sentry", extras = ["llm", "rules-builder"], editable = "../sentry-core" },
+    { name = "sentry", extras = ["llm", "rules-builder"], git = "https://github.com/s-and-p-team/sentry?rev=a6176895a0dbeabfc95267df3bb75a43d75fed7c" },
     { name = "tenacity" },
     { name = "uvicorn", extras = ["standard"] },
 ]
@@ -2523,44 +2523,25 @@ wheels = [
 [[package]]
 name = "sentry"
 version = "0.1.0"
-source = { editable = "../sentry-core" }
+source = { git = "https://github.com/s-and-p-team/sentry?rev=a6176895a0dbeabfc95267df3bb75a43d75fed7c#a6176895a0dbeabfc95267df3bb75a43d75fed7c" }
 dependencies = [
+    { name = "httpx" },
     { name = "jsonschema" },
     { name = "pydantic" },
 ]
 
 [package.optional-dependencies]
 llm = [
-    { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "tenacity" },
 ]
 rules-builder = [
-    { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "langgraph" },
     { name = "tenacity" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", marker = "extra == 'llm'", specifier = ">=0.28.1" },
-    { name = "jsonschema", specifier = ">=4.26" },
-    { name = "langchain-core", marker = "extra == 'llm'", specifier = ">=1.5.2" },
-    { name = "langchain-openai", marker = "extra == 'llm'", specifier = ">=1.4.1" },
-    { name = "langgraph", marker = "extra == 'rules-builder'", specifier = ">=1.2.10" },
-    { name = "pydantic", specifier = ">=2.7" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.3" },
-    { name = "sentry", extras = ["llm"], marker = "extra == 'rules-builder'" },
-    { name = "tenacity", marker = "extra == 'llm'", specifier = ">=9.1.4" },
-    { name = "testcontainers", marker = "extra == 'test'", specifier = ">=4.15" },
-    { name = "torch", marker = "sys_platform == 'linux' and extra == 'classifier'", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torch", marker = "sys_platform != 'linux' and extra == 'classifier'", specifier = ">=2.2" },
-    { name = "transformers", marker = "extra == 'classifier'", specifier = ">=4.57,<4.58" },
-]
-provides-extras = ["classifier", "keycloak", "postgres", "llm", "rules-builder", "test"]
 
 [[package]]
 name = "shellingham"

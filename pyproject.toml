@@ -7,9 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     # sentry: the platform-free core (the policy split, the rules builder, the LLM client, the core
     # models, the realm roles). aiac's old module paths re-export it (s-and-p-team/sentry#14). The
-    # llm and rules-builder extras bring langchain-openai, tenacity and langgraph. For now a local
-    # editable path ([tool.uv.sources] below); a git dependency on the public s-and-p-team/sentry
-    # once it is pushed.
+    # llm and rules-builder extras bring langchain-openai, tenacity and langgraph. A git dependency on
+    # the public s-and-p-team/sentry, pinned to a commit ([tool.uv.sources] below).
     "sentry[llm,rules-builder]",
     "fastapi",
     "uvicorn[standard]",
@@ -47,9 +46,12 @@ test = [
 ]
 
 [tool.uv.sources]
-# A sibling checkout of s-and-p-team/sentry, installed editable by `uv sync`. Becomes
-# `sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "..." }` once it is pushed.
-sentry = { path = "../sentry-core", editable = true }
+# The public s-and-p-team/sentry, pinned to a commit. A bump changes this rev, the pinned tarball
+# URL in the three services' requirements.txt (src/aiac/agent/controller,
+# src/aiac/pdp/service/policy/opa, src/aiac/policy/model_store/service), and uv.lock (`uv lock`).
+# To work against a local sentry checkout, override it in .venv only:
+# `uv pip install -e ../sentry-core`.
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "a6176895a0dbeabfc95267df3bb75a43d75fed7c" }
 
 [tool.uv]
 # cryptography is a transitive dep (jwcrypto -> python-keycloak). Floor it at

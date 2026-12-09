@@ -69,16 +69,13 @@ passed once.
 Run from the repo root.
 
 The PDP Policy Writer, the Policy Model Store and the AIAC Agent install **sentry**, the
-platform-free core that aiac depends on (s-and-p-team/sentry#14). Their Dockerfiles copy it from a
-named build context, `sentry`, a checkout of s-and-p-team/sentry; pass it with
-`--build-context sentry=<path>` (docker with BuildKit, or podman). `SENTRY_DIR` below is that
-checkout, by default the sibling `../sentry-core` that `pyproject.toml`'s uv source names. Once
-s-and-p-team/sentry is pushed, the services' `requirements.txt` name it as a git dependency and the
-flag goes.
+platform-free core that aiac depends on (s-and-p-team/sentry#14). Their `requirements.txt` take it
+from the public [s-and-p-team/sentry](https://github.com/s-and-p-team/sentry) as a tarball of the
+commit that `pyproject.toml`'s `[tool.uv.sources]` pins, so the build needs network access to
+GitHub, but no token, no git and no local checkout. To bump sentry, change that commit in
+`pyproject.toml` and in the three `requirements.txt`, then run `uv lock`.
 
 ```bash
-SENTRY_DIR=${SENTRY_DIR:-../sentry-core}
-
 # IdP Configuration Service (Interface Pod container 1)
 # Build context is the component directory (Dockerfile copies requirements.txt + main.py from there)
 docker build -f src/aiac/idp/service/configuration/keycloak/Dockerfile \
@@ -88,18 +85,15 @@ docker build -f src/aiac/idp/service/configuration/keycloak/Dockerfile \
 # PDP Policy Writer — Phase 1 OPA rego-file mock (Interface Pod container 2, writes .rego to filesystem)
 # Build context is src/ (the OPA Dockerfile COPYs the whole tree and sets PYTHONPATH)
 docker build -f src/aiac/pdp/service/policy/opa/Dockerfile \
-  --build-context sentry="$SENTRY_DIR" \
   -t localhost/aiac-pdp-policy-opa:local \
   src/
 
 # Policy Model Store
 docker build -f src/aiac/policy/model_store/service/Dockerfile \
-  --build-context sentry="$SENTRY_DIR" \
   -t localhost/aiac-policy-model-store:local src/
 
 # AIAC Agent (also used as the aiac-init init container, via a command override) — context: src/
 docker build -f src/aiac/agent/controller/Dockerfile \
-  --build-context sentry="$SENTRY_DIR" \
   -t localhost/aiac-agent:local src/
 ```
 
@@ -413,8 +407,7 @@ LLM in `.env` (another endpoint with its own key), the next rebuild moves all th
 endpoint from `.env` with an older key in the cluster gives HTTP `401` on each onboarding.
 
 ```bash
-docker build -f src/aiac/agent/controller/Dockerfile --build-context sentry="${SENTRY_DIR:-../sentry-core}" \
-  -t localhost/aiac-agent:local src/
+docker build -f src/aiac/agent/controller/Dockerfile -t localhost/aiac-agent:local src/
 kind load docker-image localhost/aiac-agent:local --name <cluster-name>
 
 # Reload the LLM configuration: the apply writes the manifest value of each ConfigMap key (the LLM
@@ -480,7 +473,7 @@ See issue [#70 — K8s: OPA PDP Policy Writer AuthorizationPolicy CR + RBAC upgr
 
 ```bash
 # Rebuild the OPA PDP Policy Writer image with the Phase 2 (CR-backed) implementation
-docker build -f src/aiac/pdp/service/policy/opa/Dockerfile --build-context sentry="${SENTRY_DIR:-../sentry-core}" \
+docker build -f src/aiac/pdp/service/policy/opa/Dockerfile \
   -t localhost/aiac-pdp-policy-opa:local src/
 kind load docker-image localhost/aiac-pdp-policy-opa:local --name <cluster-name>
 ```

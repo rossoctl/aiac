@@ -59,16 +59,15 @@ find src/aiac -maxdepth 2 -type d
 
 ## Getting started
 
-Requirements: Python >= 3.12, [uv](https://docs.astral.sh/uv/), and a checkout of
-[sentry](https://github.com/s-and-p-team/sentry) beside this one, at `../sentry-core`.
+Requirements: Python >= 3.12, [uv](https://docs.astral.sh/uv/), and git (uv fetches sentry with it).
 
 aiac depends on sentry, the platform-free core of Sentry (the policy split, the rules builder, the
-LLM client, the core models and the realm roles; s-and-p-team/sentry#14). For now `pyproject.toml`
-takes it from that sibling path, editable (`[tool.uv.sources]`); once s-and-p-team/sentry is pushed
-it becomes a git dependency and the checkout is no longer needed.
+LLM client, the core models and the realm roles; s-and-p-team/sentry#14). `pyproject.toml` takes it
+from the public [s-and-p-team/sentry](https://github.com/s-and-p-team/sentry), pinned to a commit
+(`[tool.uv.sources]`); no token and no local checkout are needed.
 
 ```bash
-uv sync --extra test        # .venv from uv.lock, sentry installed editable from ../sentry-core
+uv sync --extra test        # .venv from uv.lock, sentry at the pinned commit
 ```
 
 Always use `.venv` for Python execution, tests, and dependency checks (`.venv/bin/python`,
