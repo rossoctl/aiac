@@ -209,7 +209,7 @@ class TestAnalyzeAgentCardSyncRace:
 
 class TestAnalyzeAgent502:
     def test_k8s_agentcards_list_failure_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with pytest.raises(HTTPException) as ei:
             _run(list_exc=RuntimeError("apiserver down"))
         assert ei.value.status_code == 502

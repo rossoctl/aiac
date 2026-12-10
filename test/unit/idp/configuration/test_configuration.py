@@ -19,9 +19,10 @@ BASE = "http://127.0.0.1:7071"
 @pytest.fixture(autouse=True)
 def _single_attempt(monkeypatch):
     """Configuration now retries transient failures internally (``_request`` → ``run_upstream``),
-    a ``5xx`` included (``IdPHTTPError`` keeps the status). Pin the budget to a single attempt so
-    error-path unit tests stay fast and single-call. ``TestTransientRetry`` sets its own budget."""
-    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+    a ``5xx`` included (``IdPHTTPError`` keeps the status). Pin the budget to no retry (one attempt,
+    sentry's ``UPSTREAM_MAX_RETRIES`` counts the retries) so error-path unit tests stay fast and
+    single-call. ``TestTransientRetry`` sets its own budget."""
+    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
 
 
 def _ok(json_data, status=200):
@@ -1852,8 +1853,8 @@ class TestServiceEnabledRoundTrip:
 #
 # _check raises IdPHTTPError (a RuntimeError subclass) with the HTTP status and
 # the response, so run_upstream (aiac.shared.upstream) retries a 5xx up to
-# UPSTREAM_MAX_RETRIES with exponential backoff (1 s, 2 s, ...) and raises a 4xx
-# at once. The fixture sets a budget of 3 attempts (it overrides _single_attempt)
+# UPSTREAM_MAX_RETRIES retries with exponential backoff (1 s, 2 s, ...) and raises a
+# 4xx at once. The fixture sets a budget of 2 retries, 3 attempts (it overrides _single_attempt)
 # and records each backoff instead of sleeping: tenacity's default sleep calls
 # time.sleep at run time, so patch time.sleep, not tenacity.nap.sleep.
 # ---------------------------------------------------------------------------
@@ -1874,7 +1875,7 @@ class TestTransientRetry:
     @pytest.fixture(autouse=True)
     def waits(self, monkeypatch):
         monkeypatch.setenv("AIAC_PDP_CONFIG_URL", BASE)
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "3")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "2")
         recorded: list[float] = []
         monkeypatch.setattr("time.sleep", recorded.append)
         return recorded
@@ -1884,7 +1885,7 @@ class TestTransientRetry:
         with patch("aiac.idp.configuration.api.requests.get", return_value=_err(status)) as m:
             with pytest.raises(IdPHTTPError) as ei:
                 Configuration.for_realm(REALM).get_scopes()
-        assert m.call_count == 3  # UPSTREAM_MAX_RETRIES
+        assert m.call_count == 3  # the first attempt and UPSTREAM_MAX_RETRIES (2) retries
         assert ei.value.status == status
         assert waits == [1, 2]  # exponential backoff, no real sleep
 

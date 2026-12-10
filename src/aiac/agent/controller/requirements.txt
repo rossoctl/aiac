@@ -12,4 +12,4 @@ nats-py
 httpx==0.28.1
 # sentry with the LLM client and the rules builder (s-and-p-team/sentry#14): the public repo's
 # tarball at the commit pyproject.toml's [tool.uv.sources] pins (a tarball needs no git in the image).
-sentry[llm,rules-builder] @ https://github.com/s-and-p-team/sentry/archive/a6176895a0dbeabfc95267df3bb75a43d75fed7c.tar.gz
+sentry[llm,rules-builder] @ https://github.com/s-and-p-team/sentry/archive/8b4253adc91dacf1820d822c3ce03f923a5b6d77.tar.gz
