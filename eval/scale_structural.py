@@ -72,7 +72,7 @@ def duplicate_rule_triples(rules: list[PolicyRule]) -> list[tuple[str, str, str]
     in ``rules``. Used two ways by the Scale suite, over two different inputs:
 
     - **PRB level**, over the raw pre-merge PRB output. Not a merge-engine check -- no merge has
-      happened yet, and ``aiac.agent.policy_rules_builder.graph._assemble_rules`` already builds
+      happened yet, and ``sentry.rules_builder.graph._assemble_rules`` already builds
       each call's rules from a ``set`` of granted/denied names iterated over a fixed, unique
       candidate list, so a single PRB call cannot itself emit a triple twice, and this suite's own
       disjoint user-role/agent-role and inbound-scope/target-scope naming (``eval.scale_generator``)

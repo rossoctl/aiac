@@ -38,8 +38,8 @@ MAX_DELIVER = 5
 
 # Onboarding's LLM calls run synchronously inside the dispatch callback, across multiple structured
 # calls (propose/audit). Each call is bounded by LLM_REQUEST_TIMEOUT (60 s in the aiac-agent-config
-# manifest, 120 s code default) and makes up to LLM_MAX_RETRIES attempts (default 3; the LLM seam does
-# not use UPSTREAM_MAX_RETRIES). Between attempts it waits the exponential backoff or the error's
+# manifest, 120 s code default) and makes one attempt and up to LLM_MAX_RETRIES retries (2 in the
+# manifest and by default: 3 attempts; the LLM seam does not use UPSTREAM_MAX_RETRIES). Between attempts it waits the exponential backoff or the error's
 # Retry-After, each wait at most LLM_RETRY_BACKOFF_MAX (default 30 s). Recheck with these numbers: the
 # worst case of ONE call is 3 x 60 + 2 x 30 = 240 s with the manifest (3 x 120 + 2 x 30 = 420 s at the
 # code default), so 600 s is still above it, and a Retry-After cannot make it longer (it is capped at

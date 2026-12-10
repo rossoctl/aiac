@@ -15,6 +15,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # sentry comes from its git source, pinned in [tool.uv.sources] and the image
+      # requirements.txt; the PyPI package of that name is another project.
+      - dependency-name: "sentry"
 
   # Java - Keycloak SPI event listener (Maven)
   - package-ecosystem: maven

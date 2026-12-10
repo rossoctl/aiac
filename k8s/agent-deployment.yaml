@@ -33,6 +33,9 @@ data:
   # 0 is no retry): 2 keeps the 3 attempts in all that each seam has always made. Unset,
   # UPSTREAM_MAX_RETRIES is 3 retries (4 attempts) and LLM_MAX_RETRIES 2 (3 attempts).
   UPSTREAM_MAX_RETRIES: "2"
+  # No code reads it: it marks a ConfigMap whose retry knobs already count retries, so the
+  # rebuild procedure (aiac-deployment-guide.md) moves an older cluster's values only once.
+  RETRY_BUDGETS_COUNT: "retries"
   # Dedicated LLM retry cadence for the Policy Rules Builder seam
   # (sentry.llm.load_llm_settings). DELIBERATELY SEPARATE from UPSTREAM_MAX_RETRIES
   # above (which governs the IdP/MCP/K8s transport seams): the LLM call is slower
