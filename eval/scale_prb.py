@@ -5,8 +5,8 @@ agent inbound scope, tool/target scope, and agent role -- ~100-150 calls at the 
 ``eval.test_policy_pipeline_eval.orchestrate_prb`` makes exactly that set of calls, but
 sequentially (production code, not modified here). Running them one after another would pay
 ~100-150x one call's LLM round-trip latency for no benefit: each call is independent -- its own
-fresh state dict, its own freshly-built ``ChatOpenAI`` client (``_build_llm()`` is called fresh
-per ``_structured_call``) -- so nothing about them shares mutable state across calls.
+fresh state dict, its own freshly-built ``ChatOpenAI`` client (``sentry.llm.build_llm()`` is called
+fresh per ``_structured_call``) -- so nothing about them shares mutable state across calls.
 ``run_concurrently``/``orchestrate_prb_concurrent`` fan the same call set out across a
 ``ThreadPoolExecutor`` instead, capped by ``SCALE_CONCURRENCY`` -- max concurrent PRB decision
 calls, nothing else (mirrors ``EVAL_PIPELINE_PARALLELISM``'s existing override convention) -- to
@@ -109,7 +109,7 @@ def capture_precheck_drops() -> Iterator[PrecheckDrops]:
     each time their ``precheck`` node runs (resolved from ``sentry.rules_builder.graph``'s
     own namespace at call time, not bound into the closure when the graph was built), so
     patching that module attribute here is observed by graphs already compiled at import time --
-    the same seam ``_build_llm`` in that module is already kept patchable for.
+    as ``_structured_call``, that module's LLM seam, is patched.
 
     **Not thread-safe** -- the patched attribute is one shared, global object; two concurrent
     ``with`` blocks on different threads would each clobber the other's wrapper, and whichever
