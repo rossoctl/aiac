@@ -28,9 +28,11 @@ def _agent_config_data() -> dict[str, str]:
 
 
 def test_llm_retry_knobs_present_with_defaults():
-    """The three dedicated PRB LLM retry knobs are surfaced with the issue's stated defaults."""
+    """The three dedicated PRB LLM retry knobs are surfaced with the issue's stated defaults. The
+    retry budget counts the retries after the first attempt (sentry's meaning): 2 is the 3 attempts
+    in all the seam has always made."""
     data = _agent_config_data()
-    assert data.get("LLM_MAX_RETRIES") == "3"
+    assert data.get("LLM_MAX_RETRIES") == "2"
     assert data.get("LLM_RETRY_BACKOFF_MIN") == "1"
     assert data.get("LLM_RETRY_BACKOFF_MAX") == "30"
 
@@ -46,8 +48,9 @@ def test_log_level_knob_present_with_info_default():
 def test_upstream_max_retries_remains_and_is_distinct_from_llm_knobs():
     """The transport-layer knob is not removed and is a separate key from the LLM knobs."""
     data = _agent_config_data()
-    # UPSTREAM_MAX_RETRIES stays (transport seams: IdP / MCP / K8s) and keeps its default.
-    assert data.get("UPSTREAM_MAX_RETRIES") == "3"
+    # UPSTREAM_MAX_RETRIES stays (transport seams: IdP / MCP / K8s) and keeps its 3 attempts in
+    # all: 2 retries after the first attempt (sentry counts the retries).
+    assert data.get("UPSTREAM_MAX_RETRIES") == "2"
     # It is distinct from the dedicated LLM knobs — not conflated with any of them.
     assert "UPSTREAM_MAX_RETRIES" not in {
         "LLM_MAX_RETRIES",

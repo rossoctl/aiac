@@ -318,7 +318,7 @@ distinct:
 - **LLM transport retries** — a single tenacity `Retrying` in the shared
   `aiac.agent.llm.call_with_retry`, which `_structured_call` calls (the Policy Digester uses the
   same seam), driven by **dedicated LLM knobs** (not the shared `UPSTREAM_MAX_RETRIES`): `LLM_MAX_RETRIES`
-  (default `3`), `LLM_RETRY_BACKOFF_MIN` (`1`) and `LLM_RETRY_BACKOFF_MAX` (`30`). `is_transient`
+  (the retries after the first attempt: default `2`, 3 attempts in all; `0` is no retry), `LLM_RETRY_BACKOFF_MIN` (`1`) and `LLM_RETRY_BACKOFF_MAX` (`30`). `is_transient`
   classifies which failures retry (5xx / connect / timeout / HTTP 408 / 429). A 429 that names an
   exhausted quota (for example OpenAI `insufficient_quota`) is permanent and is not retried. A
   `Retry-After` header on the error replaces the backoff, up to `LLM_RETRY_BACKOFF_MAX`. The loop is
@@ -649,10 +649,10 @@ and is **not yet enforced** here.
 | `AIAC_POLICY_FILE` | Path to the whole-file access policy (default `/etc/aiac/policy.md`) | 1 |
 | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | LLM calls | 1 |
 | `LLM_REQUEST_TIMEOUT` | Per-request LLM timeout, in seconds (code default `120`, `60` in the manifest) | 1 |
-| `LLM_MAX_RETRIES` | Transient-failure retry budget for the LLM seam (tenacity `stop_after_attempt`, default `3`) | 1 |
+| `LLM_MAX_RETRIES` | Transient-failure retry budget for the LLM seam (the retries after the first attempt: default `2`, 3 attempts in all, the manifest too; `0` is no retry) | 1 |
 | `LLM_RETRY_BACKOFF_MIN` | Minimum exponential backoff for the LLM seam, in seconds (default `1`) | 1 |
 | `LLM_RETRY_BACKOFF_MAX` | Maximum exponential backoff for the LLM seam, in seconds (default `30`) | 1 |
-| `UPSTREAM_MAX_RETRIES` | Transport retry budget for ChromaDB calls (tenacity, default `3`). **Superseded for the LLM seam** by the dedicated `LLM_*` knobs above | 2 |
+| `UPSTREAM_MAX_RETRIES` | Transport retry budget for ChromaDB calls (the retries after the first attempt, default `3`). **Superseded for the LLM seam** by the dedicated `LLM_*` knobs above | 2 |
 | `AIAC_CHROMADB_URL` | ChromaDB endpoint | 2 |
 | `CHROMA_N_RESULTS` | Number of results per ChromaDB query (default `10`) | 2 |
 
