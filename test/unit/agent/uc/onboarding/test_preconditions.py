@@ -24,7 +24,7 @@ def _one_look(monkeypatch):
     # One look, no sleep; the re-poll tests set more attempts themselves.
     monkeypatch.setenv("ONBOARD_LABEL_WAIT_ATTEMPTS", "1")
     monkeypatch.setenv("ONBOARD_LABEL_WAIT_BACKOFF", "0")
-    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
 
 
 def _service(name=kf.SERVICE_NAME):

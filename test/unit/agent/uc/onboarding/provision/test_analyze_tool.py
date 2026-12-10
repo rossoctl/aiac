@@ -156,19 +156,19 @@ class TestAnalyzeTool502:
         assert MCP_LABEL in ei.value.detail
 
     def test_service_get_failure_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with pytest.raises(HTTPException) as ei:
             _run(read_exc=RuntimeError("404 not found"))
         assert ei.value.status_code == 502
 
     def test_mcp_call_failure_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with pytest.raises(HTTPException) as ei:
             _run(svc=_svc({MCP_LABEL: ""}), mcp_exc=RuntimeError("connection refused"))
         assert ei.value.status_code == 502
 
     def test_discovery_token_failure_is_502_and_skips_tools_list(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with (
             patch.object(kube, "_core_v1") as core_v1,
             patch.object(nodes, "_mcp_tools_list") as mcp,
@@ -194,7 +194,7 @@ class TestMcpToolsList:
         return resp
 
     def test_sends_bearer_and_timeout_when_token_present(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with patch("requests.post", return_value=self._resp()) as post:
             nodes._mcp_tools_list("http://x/mcp", token="abc")
         kwargs = post.call_args.kwargs
@@ -202,13 +202,13 @@ class TestMcpToolsList:
         assert kwargs["timeout"] == nodes._MCP_TIMEOUT
 
     def test_no_auth_header_when_token_absent(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with patch("requests.post", return_value=self._resp()) as post:
             nodes._mcp_tools_list("http://x/mcp")
         assert "Authorization" not in post.call_args.kwargs["headers"]
 
     def test_returns_tools_from_result(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         tools = [{"name": "t1", "description": "d"}]
         with patch("requests.post", return_value=self._resp(tools)):
             assert nodes._mcp_tools_list("http://x/mcp", token="abc") == tools
@@ -224,7 +224,7 @@ class TestMcpToolsListWaitsForEndpoint:
 
     @pytest.fixture(autouse=True)
     def fast(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         monkeypatch.setenv("AIAC_MCP_DISCOVERY_READY_TIMEOUT", "5")
         monkeypatch.setattr(nodes, "_MCP_READY_INTERVAL", 0)
 

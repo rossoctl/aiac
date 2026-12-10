@@ -151,13 +151,13 @@ class TestClassifyService502s:
         assert ei.value.status_code == 502
 
     def test_config_api_down_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with pytest.raises(HTTPException) as ei:
             _run(get_service_exc=RuntimeError("HTTP 503"), pods=[])
         assert ei.value.status_code == 502
 
     def test_k8s_pod_list_failure_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         with pytest.raises(HTTPException) as ei:
             _run(service=_service(), list_pods_exc=RuntimeError("boom"))
         assert ei.value.status_code == 502

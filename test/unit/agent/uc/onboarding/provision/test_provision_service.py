@@ -294,7 +294,7 @@ class TestProvisionServiceCreateRace:
     @pytest.fixture(autouse=True)
     def _wire(self, monkeypatch):
         monkeypatch.setenv("AIAC_PDP_CONFIG_URL", BASE)
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
 
     def _provision_then_roll_back(self, kind, idp):
         objects, manifest, definition, service_type = self.KINDS[kind]
@@ -350,7 +350,7 @@ class TestProvisionServiceReturn:
 
 class TestProvisionService502:
     def test_idp_unavailable_is_502(self, monkeypatch):
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
         roles = [RoleDefinition(name="weather.agent", description="Agent role")]
         state = _state(roles, [])
         with patch.object(nodes, "_config") as cfg:
