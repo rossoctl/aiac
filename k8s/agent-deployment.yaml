@@ -24,17 +24,20 @@ data:
   AIAC_BUNDLE_SERVICE_NAMESPACE: "rossoctl-system"
   # Per-request LLM timeout (seconds): a stalled connection raises after this instead
   # of wedging /apply forever. Timeouts are transient, so _structured_call retries them
-  # up to LLM_MAX_RETRIES (default 3, below) with exponential backoff before surfacing.
+  # up to LLM_MAX_RETRIES times (below) with exponential backoff before surfacing.
   # (The LLM seam uses LLM_MAX_RETRIES, not UPSTREAM_MAX_RETRIES.)
   # 60, not the code default 120: the endpoint can hold a request open with no answer, and a
   # retry on a new connection answers at once. A short timeout leaves time for that retry.
   LLM_REQUEST_TIMEOUT: "60"
-  UPSTREAM_MAX_RETRIES: "3"
+  # Both *_MAX_RETRIES knobs count the retries after the first attempt (sentry's meaning;
+  # 0 is no retry): 2 keeps the 3 attempts in all that each seam has always made. Unset,
+  # UPSTREAM_MAX_RETRIES is 3 retries (4 attempts) and LLM_MAX_RETRIES 2 (3 attempts).
+  UPSTREAM_MAX_RETRIES: "2"
   # Dedicated LLM retry cadence for the Policy Rules Builder seam
-  # (graph._llm_retry_config). DELIBERATELY SEPARATE from UPSTREAM_MAX_RETRIES
+  # (sentry.llm.load_llm_settings). DELIBERATELY SEPARATE from UPSTREAM_MAX_RETRIES
   # above (which governs the IdP/MCP/K8s transport seams): the LLM call is slower
-  # and fails differently, so it gets its own attempt count + backoff bounds.
-  LLM_MAX_RETRIES: "3"
+  # and fails differently, so it gets its own retry count + backoff bounds.
+  LLM_MAX_RETRIES: "2"
   LLM_RETRY_BACKOFF_MIN: "1"
   LLM_RETRY_BACKOFF_MAX: "30"
   # Root-logger level for the Agent's own logs (aiac.shared.logging_config), applied by
