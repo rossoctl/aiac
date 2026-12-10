@@ -56,7 +56,7 @@ requires-dist = [
     { name = "python-dotenv" },
     { name = "python-keycloak" },
     { name = "requests" },
-    { name = "sentry", extras = ["llm", "rules-builder"], git = "https://github.com/s-and-p-team/sentry?rev=06c917f1ae5860184d1e31231288438240d6d4d0" },
+    { name = "sentry", extras = ["llm", "rules-builder"], git = "https://github.com/s-and-p-team/sentry?rev=8691883a5614d525a8a22e3267b4986bbc58743d" },
     { name = "tenacity" },
     { name = "uvicorn", extras = ["standard"] },
 ]
@@ -2523,7 +2523,7 @@ wheels = [
 [[package]]
 name = "sentry"
 version = "0.1.0"
-source = { git = "https://github.com/s-and-p-team/sentry?rev=06c917f1ae5860184d1e31231288438240d6d4d0#06c917f1ae5860184d1e31231288438240d6d4d0" }
+source = { git = "https://github.com/s-and-p-team/sentry?rev=8691883a5614d525a8a22e3267b4986bbc58743d#8691883a5614d525a8a22e3267b4986bbc58743d" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
