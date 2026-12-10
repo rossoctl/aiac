@@ -82,3 +82,10 @@ def test_the_agent_can_read_the_rollout_of_a_deployment():
     assert rules[0]["apiGroups"] == ["apps"]
     assert rules[0]["verbs"] == ["get"]
     assert "resourceNames" not in rules[0]
+
+
+def test_the_manifest_marks_its_retry_knobs_as_retry_counts():
+    """The rebuild procedure (aiac-deployment-guide.md) moves a live cluster's retry knobs from
+    an attempt count to a retry count once, unless the ConfigMap carries this marker: without
+    it in the manifest, a fresh cluster's first rebuild would move its "2" values to "1"."""
+    assert _agent_config_data().get("RETRY_BUDGETS_COUNT") == "retries"

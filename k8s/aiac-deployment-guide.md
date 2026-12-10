@@ -426,13 +426,15 @@ printf '%s' "${RESP%$'\n'*}" | jq -e --arg m "$LLM_MODEL" 'any(.data[]?; .id == 
   || echo "WARNING: $LLM_MODEL is not in the model list of $LLM_BASE_URL. Check LLM_MODEL in .env." >&2
 # Read ALL live keys BEFORE the apply: the apply resets each key to its manifest value.
 # Once per cluster (no RETRY_BUDGETS_COUNT=retries key yet), the two retry knobs move to
-# sentry's meaning, the retries after the first attempt: a live N (an attempt count) becomes
-# N - 1, and an old 0 (which meant the default, 3 attempts) becomes 2. The attempts made stay.
+# sentry's meaning, the retries after the first attempt: a live N >= 1 (an attempt count)
+# becomes N - 1; any other value (0, negative, not an integer), which meant the default of
+# 3 attempts, becomes 2. The attempts made stay.
 LIVE=$(kubectl get configmap aiac-agent-config -n aiac-system -o json | jq -c '.data // {}
   | if .RETRY_BUDGETS_COUNT != "retries" then
       (reduce ("UPSTREAM_MAX_RETRIES", "LLM_MAX_RETRIES") as $k (.;
-        if ((.[$k] // "") | test("^[0-9]+$")) then
-          .[$k] = (if .[$k] == "0" then "2" else ((.[$k] | tonumber) - 1 | tostring) end)
+        if has($k) then
+          ((.[$k] | ltrimstr(" ") | rtrimstr(" ") | tonumber? // 0) as $n
+           | .[$k] = (if $n >= 1 and $n == ($n | floor) then ($n - 1 | tostring) else "2" end))
         else . end))
       | .RETRY_BUDGETS_COUNT = "retries"
     else . end')
@@ -459,7 +461,8 @@ kubectl rollout status deployment/aiac-agent -n aiac-system
   manifest value. To set a key back to its manifest default, patch it by hand.
 - `UPSTREAM_MAX_RETRIES` and `LLM_MAX_RETRIES` count the retries after the first attempt since
   aiac runs on sentry (before, they counted the attempts). The first rebuild after that change
-  moves a live value N to N - 1 (an old `0`, which meant the default, to `2`), so a cluster keeps
+  moves a live value N >= 1 to N - 1 (any other value, which meant the default of 3 attempts,
+  to `2`), so a cluster keeps
   the attempts it made, and records `RETRY_BUDGETS_COUNT: retries` so a later rebuild changes
   nothing. A cluster deployed fresh from the manifest has both the `2` values and the marker.
 - `.env` must have `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`. If one is missing, the `:?`
