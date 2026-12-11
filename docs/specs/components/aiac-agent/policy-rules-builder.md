@@ -43,6 +43,10 @@ without touching the rest of the graph.
   The PRB is **unaware of provenance** — it consumes the digested artifact exactly as it once
   consumed source prose; wiring `AIAC_POLICY_FILE` to the stored digest is the standalone unit's job
   (#2555 / #2559), not the PRB's.
+- **Policy text given in-process:** a caller that holds the policy text itself (for example, an
+  integration that composes its organisation policy from its own settings) wraps its PRB calls in `policy_source.policy_text(text)`. Inside that block
+  `get_policy_source()` answers a `TextPolicySource` with that text and no file is read. The text
+  is held in a context variable, so it stays the caller's own.
 - **Phase 2 (later issue):** policy **and** domain knowledge live in a ChromaDB vector store;
   the PRB does RAG retrieval over the `aiac-policies` and `aiac-domain-knowledge` collections
   (query text derived from the focal entity), respecting `CHROMA_N_RESULTS`. This swaps in a
@@ -128,10 +132,17 @@ fetch ─► propose ─► precheck ─► audit ─┬─ approved ───�
 ### Structured-output schemas
 
 ```python
+class RuleBasis(BaseModel):         # per rule of a role-focal proposal
+    scope_name: str
+    basis: list[str] = []             # the focal role's description sentence(s), verbatim
+    sentences: list[int] = []         # their numbers in the prompt's numbered list (the fallback)
+    limit: bool = False               # the description itself explicitly forbids this action
+
 class RoleSelection(BaseModel):     # build_role_rules (role focal, scope candidates)
     granted_scope_names: list[str]
     denied_scope_names: list[str] = []     # explicit prohibitions (digested deny direct grants)
     reasoning: str
+    rule_bases: list[RuleBasis] = []       # optional; absent -> rules carry no basis
 
 class ScopeSelection(BaseModel):    # build_scope_rules (scope focal, role candidates)
     roles_with_access_names: list[str]
@@ -157,6 +168,16 @@ denies = [PolicyRule(role=role, scope=s, effect=RuleEffect.DENY)
           for s in scopes if s.name in denied_scope_names]
 return allows + denies   # allows-then-denies, each in candidate order
 ```
+
+> **Basis and limit (role direction).** The role-focal proposer is shown the focal role's
+> description as numbered sentences and returns a `RuleBasis` per rule. The build node grounds each
+> one deterministically and sets `PolicyRule.basis` / `basis_source` / `limit`: the quote when every
+> part is verbatim in the description (whitespace collapsed) -> `"quoted"`; else the sentences it
+> numbered -> `"sentence"`; else the whole description -> `"description"` -- never a paraphrase.
+> `limit` holds only on a `DENY`. A limit covers exactly the operations it names ("never relabels
+> issues" limits changing labels, not reading them). The three fields default (`None`, `None`,
+> `False`), are excluded from serialization (a stored SPM is unchanged), and the scope direction
+> leaves them unset.
 
 > **Deny extraction (ALLOW/DENY model, digested input).** With two-sided rules in the policy model
 > (`PolicyRule.effect`, `RuleEffect.ALLOW` / `DENY` — see [`../policy-model.md`](../policy-model.md)),

@@ -2,6 +2,7 @@ langgraph
 langchain-openai
 chromadb
 tenacity
+jsonschema
 fastapi
 uvicorn[standard]
 requests

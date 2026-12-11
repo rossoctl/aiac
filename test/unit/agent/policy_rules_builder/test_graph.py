@@ -938,3 +938,126 @@ def test_structured_call_decoupled_from_upstream_max_retries(monkeypatch):
             build_role_rules(_role(), [_scope("s-write", "write")])
 
     assert invoke.call_count == 3  # LLM default, NOT UPSTREAM_MAX_RETRIES (=2) -> decoupled
+
+
+# --------------------------------------------------------------------------- #
+# #14 -- per-rule basis and limit. The role-focal proposer returns, per rule,    #
+# the focal role's description sentence(s) the rule rests on and whether the    #
+# description itself forbids the action. The build node checks each basis is    #
+# verbatim in the description (falling back to the sentences the model numbered,#
+# then the whole description, marked by basis_source -- never a paraphrase).     #
+# --------------------------------------------------------------------------- #
+QA = (
+    "Final QA review. It reads an issue and its history, posts the sign-off comment, and closes the issue as "
+    "completed, or as not planned. It never relabels issues and never changes what an issue says."
+)
+QA_JOB = (
+    "It reads an issue and its history, posts the sign-off comment, and closes the issue as completed, "
+    "or as not planned."
+)
+QA_LIMIT = "It never relabels issues and never changes what an issue says."
+
+
+def _qa_rules(selection, captured=None):
+    from aiac.idp.configuration.models import RoleKind
+
+    role = Role(id="qa", name="qa-signoff", description=QA, composite=False, kind=RoleKind.AGENT)
+    scopes = [_scope(n, n) for n in ("issue_write.close", "issue_write.label", "get_label")]
+
+    def fake(schema, messages):
+        if captured is not None:
+            captured.append((schema, messages))
+        return selection if schema is RoleSelection else AuditVerdict(approved=True)
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("aiac.agent.policy_rules_builder.graph.get_policy_source", return_value=_Source()))
+        stack.enter_context(patch("aiac.agent.policy_rules_builder.graph._structured_call", side_effect=fake))
+        return {r.scope.name: r for r in build_role_rules(role, scopes)}
+
+
+def test_rule_basis_and_limit_are_parsed_and_kept_when_verbatim():
+    from aiac.agent.policy_rules_builder.graph import RuleBasis
+
+    captured: list = []
+    rules = _qa_rules(
+        RoleSelection(
+            granted_scope_names=["issue_write.close"],
+            denied_scope_names=["issue_write.label"],
+            reasoning="r",
+            rule_bases=[
+                RuleBasis(scope_name="issue_write.close", basis=[QA_JOB], sentences=[2]),
+                RuleBasis(scope_name="issue_write.label", basis=[QA_LIMIT], sentences=[3], limit=True),
+            ],
+        ),
+        captured,
+    )
+    assert set(rules) == {"issue_write.close", "issue_write.label"}, "get_label: neither granted nor limited"
+    close, label = rules["issue_write.close"], rules["issue_write.label"]
+    assert (close.effect, close.basis, close.basis_source, close.limit) == (RuleEffect.ALLOW, QA_JOB, "quoted", False)
+    assert (label.effect, label.basis, label.basis_source, label.limit) == (RuleEffect.DENY, QA_LIMIT, "quoted", True)
+
+    # The proposer was shown the description's numbered sentences and asked for a basis and a
+    # limit per rule, on the specific action.
+    schema, messages = captured[0]
+    assert schema is RoleSelection
+    body = messages[-1].content
+    assert f"3. {QA_LIMIT}" in body and "rule_bases" in body and "limit" in body
+    assert "only gets or lists labels" in body
+
+
+def test_a_basis_that_is_not_verbatim_is_replaced_not_kept():
+    from aiac.agent.policy_rules_builder.graph import RuleBasis
+
+    paraphrase = "The agent must not change labels."
+    rules = _qa_rules(
+        RoleSelection(
+            granted_scope_names=["issue_write.close"],
+            denied_scope_names=["issue_write.label"],
+            reasoning="r",
+            rule_bases=[
+                RuleBasis(scope_name="issue_write.close", basis=["It closes issues."]),  # no sentence named
+                RuleBasis(scope_name="issue_write.label", basis=[paraphrase], sentences=[3], limit=True),
+            ],
+        )
+    )
+    label, close = rules["issue_write.label"], rules["issue_write.close"]
+    assert (label.basis, label.basis_source, label.limit) == (QA_LIMIT, "sentence", True)
+    assert (close.basis, close.basis_source) == (QA, "description")
+    assert all(paraphrase not in (r.basis or "") for r in rules.values())
+
+
+def test_a_limit_is_never_kept_on_a_grant_and_whitespace_is_not_a_paraphrase():
+    from aiac.agent.policy_rules_builder.graph import RuleBasis
+
+    rules = _qa_rules(
+        RoleSelection(
+            granted_scope_names=["issue_write.close"],
+            reasoning="r",
+            rule_bases=[
+                RuleBasis(scope_name="issue_write.close", basis=["  It reads an issue and\n its history,"], limit=True)
+            ],
+        )
+    )
+    close = rules["issue_write.close"]
+    assert (close.basis, close.basis_source, close.limit) == ("It reads an issue and its history,", "quoted", False)
+
+
+def test_an_answer_without_the_new_fields_still_parses_and_builds_plain_rules():
+    sel = RoleSelection.model_validate({"granted_scope_names": ["get_label"], "reasoning": "r"})
+    assert sel.rule_bases == []
+    rules = _qa_rules(sel)
+    assert (rules["get_label"].basis, rules["get_label"].basis_source, rules["get_label"].limit) == (None, None, False)
+
+
+def test_the_basis_fields_stay_out_of_the_stored_policy_model():
+    from aiac.idp.configuration.models import ServiceType
+    from aiac.policy.model.models import ServicePolicyModel
+
+    rule = PolicyRule(
+        role=_role(), scope=_scope(), effect=RuleEffect.DENY, basis="x", basis_source="quoted", limit=True
+    )
+    assert not {"basis", "basis_source", "limit"} & set(rule.model_dump())
+    spm = ServicePolicyModel(
+        service_id="t", service_type=ServiceType.TOOL, owned_roles=[], owned_scopes=[], inbound_deny_rules=[rule]
+    )
+    assert "basis" not in spm.model_dump_json()
