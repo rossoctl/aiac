@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from enum import Enum
-
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
