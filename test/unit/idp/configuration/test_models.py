@@ -319,4 +319,3 @@ class TestKeycloakRealWorldPayloads:
         assert s.type is None
         assert s.roles == []
         assert s.scopes == []
-

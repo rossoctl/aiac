@@ -42,8 +42,13 @@ def test_aiac_uses_sentrys_core_models():
 
 def test_a_service_holds_sentrys_roles_and_scopes():
     service = Service.model_validate(
-        {"id": "u-1", "clientId": "team1/github-tool", "enabled": True,
-         "roles": [{"id": "r1", "name": "reader", "composite": False}], "scopes": [{"id": "s1", "name": "read"}]}
+        {
+            "id": "u-1",
+            "clientId": "team1/github-tool",
+            "enabled": True,
+            "roles": [{"id": "r1", "name": "reader", "composite": False}],
+            "scopes": [{"id": "s1", "name": "read"}],
+        }
     )
     assert type(service.roles[0]) is sentry.models.Role
     assert type(service.scopes[0]) is sentry.models.Scope
