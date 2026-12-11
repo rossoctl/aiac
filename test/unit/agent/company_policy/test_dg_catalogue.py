@@ -16,13 +16,32 @@ from aiac.agent.company_policy import DgCatalogueUnavailable, fetch_dg_catalogue
 
 # Two rules as dg serves them (its flattened serving shape), the second with fields left null.
 RULES = [
-    {"rule_id": "DG-001", "rule_name": "pii_to_untrusted_external", "categories": ["privacy"],
-     "risk_level": "high", "enforcement": "block", "explanation": "PII to an untrusted destination.",
-     "event_type": "external_sharing", "data_items": [{"regulatory_tags": ["PII"]}],
-     "data_destinations": [], "allowed_actions": [], "rule_sources": []},
-    {"rule_id": "DG-007", "rule_name": None, "categories": [], "risk_level": None, "enforcement": None,
-     "explanation": None, "event_type": None, "data_items": [], "data_destinations": [],
-     "allowed_actions": [], "rule_sources": []},
+    {
+        "rule_id": "DG-001",
+        "rule_name": "pii_to_untrusted_external",
+        "categories": ["privacy"],
+        "risk_level": "high",
+        "enforcement": "block",
+        "explanation": "PII to an untrusted destination.",
+        "event_type": "external_sharing",
+        "data_items": [{"regulatory_tags": ["PII"]}],
+        "data_destinations": [],
+        "allowed_actions": [],
+        "rule_sources": [],
+    },
+    {
+        "rule_id": "DG-007",
+        "rule_name": None,
+        "categories": [],
+        "risk_level": None,
+        "enforcement": None,
+        "explanation": None,
+        "event_type": None,
+        "data_items": [],
+        "data_destinations": [],
+        "allowed_actions": [],
+        "rule_sources": [],
+    },
 ]
 
 
@@ -42,8 +61,11 @@ class FakeDg:
             return 404, b'{"error": "not found"}'
         start = int(query.get("cursor", ["0"])[0])
         end = start + min(self.page_size, int(query.get("limit", ["50"])[0]))
-        page = {"items": RULES[start:end], "next_cursor": str(end) if end < len(RULES) else None,
-                "catalog_version": "1.0"}
+        page = {
+            "items": RULES[start:end],
+            "next_cursor": str(end) if end < len(RULES) else None,
+            "catalog_version": "1.0",
+        }
         return self.status, json.dumps(page).encode()
 
 
@@ -79,11 +101,22 @@ def dg() -> Iterator[tuple[str, FakeDg]]:
 def test_the_catalogue_is_read_from_dgs_api_in_the_splits_shape(dg):
     url, fake = dg
     assert fetch_dg_catalogue(url) == {
-        "DG-001": {"name": "pii_to_untrusted_external", "explanation": "PII to an untrusted destination.",
-                   "event_type": "external_sharing", "data_items": [{"regulatory_tags": ["PII"]}],
-                   "data_destinations": [], "enforcement": "block"},
-        "DG-007": {"name": "", "explanation": "", "event_type": "", "data_items": [], "data_destinations": [],
-                   "enforcement": ""},
+        "DG-001": {
+            "name": "pii_to_untrusted_external",
+            "explanation": "PII to an untrusted destination.",
+            "event_type": "external_sharing",
+            "data_items": [{"regulatory_tags": ["PII"]}],
+            "data_destinations": [],
+            "enforcement": "block",
+        },
+        "DG-007": {
+            "name": "",
+            "explanation": "",
+            "event_type": "",
+            "data_items": [],
+            "data_destinations": [],
+            "enforcement": "",
+        },
     }
     ((path, query, headers),) = fake.requests
     assert path == "/risk/rules" and query == {"limit": ["200"]}
@@ -111,13 +144,16 @@ def test_an_unreachable_dg_is_no_catalogue():
         fetch_dg_catalogue(f"http://127.0.0.1:{port}", timeout=2)
 
 
-@pytest.mark.parametrize(("status", "body", "match"), [
-    (503, {"error": "catalog unavailable", "detail": "no ConfigMap"}, "answered 503"),
-    (200, {"rules": RULES}, "not its rule catalogue"),
-    (200, [RULES], "not its rule catalogue"),
-    (200, {"items": [{"rule_name": "no id"}]}, "no id"),
-    (200, b"<html>gateway</html>", "not JSON"),
-])
+@pytest.mark.parametrize(
+    ("status", "body", "match"),
+    [
+        (503, {"error": "catalog unavailable", "detail": "no ConfigMap"}, "answered 503"),
+        (200, {"rules": RULES}, "not its rule catalogue"),
+        (200, [RULES], "not its rule catalogue"),
+        (200, {"items": [{"rule_name": "no id"}]}, "no id"),
+        (200, b"<html>gateway</html>", "not JSON"),
+    ],
+)
 def test_an_answer_that_is_not_the_catalogue_is_no_catalogue(dg, status, body, match):
     url, fake = dg
     fake.status, fake.body = status, body

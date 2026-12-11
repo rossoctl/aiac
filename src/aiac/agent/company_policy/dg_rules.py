@@ -32,12 +32,29 @@ from .models import DataRule
 # What a policy may ask for, of the values of dg's enforcementTypeValues: the contract's subset.
 OUTCOMES = ("block", "mask", "redact", "require_approval", "escalate")
 # The fields of a written rule, of dg's rule format and the contract's two.
-RULE_FIELDS = frozenset({"rule_id", "rule_name", "rule_categories", "rule_sources", "source_text", "data_items",
-                         "data_lineage", "data_destinations", "event_type", "processing_agents", "unless",
-                         "rule_decision"})
+RULE_FIELDS = frozenset(
+    {
+        "rule_id",
+        "rule_name",
+        "rule_categories",
+        "rule_sources",
+        "source_text",
+        "data_items",
+        "data_lineage",
+        "data_destinations",
+        "event_type",
+        "processing_agents",
+        "unless",
+        "rule_decision",
+    }
+)
 DATA_FIELDS = ("regulatory_tags", "list_of_entities", "entities", "classification_level")
-DESTINATION_FIELDS = ("data_destination_types", "data_destination_categories", "data_destination_trust_level",
-                      "data_destination_trust_level_category")
+DESTINATION_FIELDS = (
+    "data_destination_types",
+    "data_destination_categories",
+    "data_destination_trust_level",
+    "data_destination_trust_level_category",
+)
 UNLESS_FIELDS = ("accessing_user_roles", "processing_agents")
 # The template's constants: what dg's catalogue rules carry and a written rule has no sentence for.
 RULE_CATEGORY = "data_exfiltration"
@@ -72,8 +89,9 @@ def _values(values: list[str]) -> list[str]:
     return out
 
 
-def template(draft: DataRule, scope: Scope, policy_version: str = "",
-             document_name: str = DOCUMENT_NAME) -> list[dict[str, Any]]:
+def template(
+    draft: DataRule, scope: Scope, policy_version: str = "", document_name: str = DOCUMENT_NAME
+) -> list[dict[str, Any]]:
     """dg's rule template filled from one data rule of the split: one rule, or one per classification
     level when the sentence names several (a rule has one level). Ids and names are given by
     ``numbered``. Only the fields the sentence constrains are written."""
@@ -104,8 +122,13 @@ def template(draft: DataRule, scope: Scope, policy_version: str = "",
     out = []
     for level in _values(draft.classification_levels) or [None]:
         items = dict(data) if level is None else {**data, "classification_level": level}
-        rule: dict[str, Any] = {"rule_id": "", "rule_name": "", "rule_categories": [RULE_CATEGORY],
-                                "rule_sources": [source], "source_text": draft.text}
+        rule: dict[str, Any] = {
+            "rule_id": "",
+            "rule_name": "",
+            "rule_categories": [RULE_CATEGORY],
+            "rule_sources": [source],
+            "source_text": draft.text,
+        }
         if draft.event_type.strip():
             rule["event_type"] = draft.event_type.strip()
         if items:
@@ -118,29 +141,39 @@ def template(draft: DataRule, scope: Scope, policy_version: str = "",
             rule["processing_agents"] = [{"agent_name": a} for a in own]
         if unless:
             rule["unless"] = unless
-        rule["rule_decision"] = {"risk_level": RISK_LEVEL, "enforcement_type": draft.outcome.strip(),
-                                 "allowed_actions": [], "explanation": draft.text, "confidence": 1.0}
+        rule["rule_decision"] = {
+            "risk_level": RISK_LEVEL,
+            "enforcement_type": draft.outcome.strip(),
+            "allowed_actions": [],
+            "explanation": draft.text,
+            "confidence": 1.0,
+        }
         out.append(rule)
     return out
 
 
 def numbered(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rules with their ids (``R1`` ...) and names, unique within one write."""
-    return [{**r, "rule_id": f"R{i}", "rule_name": f"r{i}_{_slug(r['source_text'])}"}
-            for i, r in enumerate(rules, start=1)]
+    return [
+        {**r, "rule_id": f"R{i}", "rule_name": f"r{i}_{_slug(r['source_text'])}"} for i, r in enumerate(rules, start=1)
+    ]
 
 
 def _rule_validator(vocabulary: DgVocabulary) -> tuple[jsonschema.protocols.Validator, set[str]]:
     """A validator of ``$defs/rule`` of dg's schema, and the contract's fields that schema does not
     have yet (an older dg's: ``source_text``, ``unless``), which are checked here instead."""
-    schema = {"$schema": vocabulary.schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
-              "$defs": vocabulary.schema["$defs"], "$ref": "#/$defs/rule"}
+    schema = {
+        "$schema": vocabulary.schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+        "$defs": vocabulary.schema["$defs"],
+        "$ref": "#/$defs/rule",
+    }
     cls = jsonschema.validators.validator_for(schema)
     return cls(schema), {"source_text", "unless"} - set(vocabulary.rule_properties)
 
 
-def _in(values: Any, allowed: list[str], where: str, errors: list[str], one: bool = False,
-        of: str = "dg's values") -> None:
+def _in(
+    values: Any, allowed: list[str], where: str, errors: list[str], one: bool = False, of: str = "dg's values"
+) -> None:
     """Each value one of ``allowed`` (a value of dg's schema, unless ``of`` says what else), none blank."""
     items = [values] if one else values
     if not one and (not isinstance(values, list) or not values):
@@ -151,8 +184,14 @@ def _in(values: Any, allowed: list[str], where: str, errors: list[str], one: boo
             errors.append(f"{where}: {v!r} is not one of {of}")
 
 
-def errors_of(rule: Mapping[str, Any], vocabulary: DgVocabulary, *, scope: Scope = ORGANISATION,
-              agents: Collection[str] = (), roles: Collection[str] = ()) -> list[str]:
+def errors_of(
+    rule: Mapping[str, Any],
+    vocabulary: DgVocabulary,
+    *,
+    scope: Scope = ORGANISATION,
+    agents: Collection[str] = (),
+    roles: Collection[str] = (),
+) -> list[str]:
     """Why a written rule is not one dg takes, empty when it is: against dg's schema (``$defs/rule``),
     the contract's subset of its fields and outcomes, the values of dg's enums, the scope (an agent's
     rule names that agent alone) and the agents and roles given (``unless`` names only those)."""
@@ -179,23 +218,30 @@ def errors_of(rule: Mapping[str, Any], vocabulary: DgVocabulary, *, scope: Scope
             errors.append(f"data_items[0]: fields a rule from text does not use: {', '.join(extra)}")
         named = [f for f in DATA_FIELDS if f in item]
         if len(named) > 1:
-            errors.append(f"data_items[0]: names the data in one way only, not {' and '.join(named)}: "
-                          "data of different kinds is one rule each")
+            errors.append(
+                f"data_items[0]: names the data in one way only, not {' and '.join(named)}: "
+                "data of different kinds is one rule each"
+            )
         if "regulatory_tags" in item:
             _in(item["regulatory_tags"], vocabulary.enum("regulatory_tags"), "regulatory_tags", errors)
         if "list_of_entities" in item:
             _in(item["list_of_entities"], vocabulary.enum("list_of_entities"), "list_of_entities", errors)
         if "entities" in item:
             ents = item["entities"]
-            if not (isinstance(ents, list) and len(ents) == 1 and isinstance(ents[0], dict)
-                    and set(ents[0]) == {"category"}):
+            if not (
+                isinstance(ents, list) and len(ents) == 1 and isinstance(ents[0], dict) and set(ents[0]) == {"category"}
+            ):
                 errors.append("entities: one entry, with its category only")
             else:
-                _in(ents[0]["category"], vocabulary.enum("entity_category"), "entities[0].category", errors,
-                    one=True)
+                _in(ents[0]["category"], vocabulary.enum("entity_category"), "entities[0].category", errors, one=True)
         if "classification_level" in item:
-            _in(item["classification_level"], vocabulary.enum("classification_level"), "classification_level",
-                errors, one=True)
+            _in(
+                item["classification_level"],
+                vocabulary.enum("classification_level"),
+                "classification_level",
+                errors,
+                one=True,
+            )
 
     lineage = rule.get("data_lineage")
     if lineage is not None:
@@ -206,8 +252,12 @@ def errors_of(rule: Mapping[str, Any], vocabulary: DgVocabulary, *, scope: Scope
 
     destinations = rule.get("data_destinations")
     if destinations is not None:
-        if not isinstance(destinations, list) or len(destinations) != 1 or not isinstance(destinations[0], dict) \
-                or not destinations[0]:
+        if (
+            not isinstance(destinations, list)
+            or len(destinations) != 1
+            or not isinstance(destinations[0], dict)
+            or not destinations[0]
+        ):
             errors.append("data_destinations: one entry, naming the destination")
         else:
             dest = destinations[0]
@@ -216,16 +266,24 @@ def errors_of(rule: Mapping[str, Any], vocabulary: DgVocabulary, *, scope: Scope
                 errors.append(f"data_destinations[0]: fields a rule from text does not use: {', '.join(extra)}")
             for name in DESTINATION_FIELDS:
                 if name in dest:
-                    _in(dest[name], vocabulary.enum(name), name, errors,
-                        one=name.endswith(("trust_level", "trust_level_category")))
+                    _in(
+                        dest[name],
+                        vocabulary.enum(name),
+                        name,
+                        errors,
+                        one=name.endswith(("trust_level", "trust_level_category")),
+                    )
 
     if "event_type" in rule:
         _in(rule["event_type"], vocabulary.enum("event_type"), "event_type", errors, one=True)
 
     own_agents = scope_agents(scope)
     named_agents = [a.get("agent_name") for a in rule.get("processing_agents") or [] if isinstance(a, dict)]
-    if "processing_agents" in rule and (sorted(named_agents) != sorted(own_agents) or not own_agents
-                                        or any(set(a) != {"agent_name"} for a in rule["processing_agents"])):
+    if "processing_agents" in rule and (
+        sorted(named_agents) != sorted(own_agents)
+        or not own_agents
+        or any(set(a) != {"agent_name"} for a in rule["processing_agents"])
+    ):
         errors.append(f"processing_agents: a rule names only its policy's own agent ({own_agents or 'none'})")
 
     if "unless" in rule:
@@ -233,14 +291,18 @@ def errors_of(rule: Mapping[str, Any], vocabulary: DgVocabulary, *, scope: Scope
         if not isinstance(unless, dict) or not unless or set(unless) - set(UNLESS_FIELDS):
             errors.append("unless: accessing_user_roles or processing_agents, at least one")
         else:
-            for name, known, of in (("accessing_user_roles", roles, "the realm roles given"),
-                                    ("processing_agents", agents, "the agents given")):
+            for name, known, of in (
+                ("accessing_user_roles", roles, "the realm roles given"),
+                ("processing_agents", agents, "the agents given"),
+            ):
                 if name in unless:
                     _in(unless[name], sorted(known), f"unless.{name}", errors, of=of)
 
     decision = rule.get("rule_decision")
     outcome = decision.get("enforcement_type") if isinstance(decision, dict) else None
     if outcome not in OUTCOMES or outcome not in vocabulary.enum("enforcement_type"):
-        errors.append(f"rule_decision.enforcement_type: {outcome!r} is not an outcome a policy may ask for "
-                      f"({', '.join(OUTCOMES)})")
+        errors.append(
+            f"rule_decision.enforcement_type: {outcome!r} is not an outcome a policy may ask for "
+            f"({', '.join(OUTCOMES)})"
+        )
     return list(dict.fromkeys(errors))

@@ -50,8 +50,13 @@ ENUMS = {
 }
 # The entity list's columns the split reads.
 _TAG, _NAME, _CATEGORY, _TAGS, _ALIASES, _DESCRIPTION = (
-    "TAG", "Entity Type", "Category", "regulatory_tags", "Included old entity types (for Purple)",
-    "Entity type description")
+    "TAG",
+    "Entity Type",
+    "Category",
+    "regulatory_tags",
+    "Included old entity types (for Purple)",
+    "Entity type description",
+)
 
 
 class DgVocabularyUnavailable(RuntimeError):
@@ -104,9 +109,15 @@ class DgVocabulary:
             "entity_types": entity_types,
             "entity_categories": categories,
         }
-        for name in ("classification_level", "transformations", "data_destination_types",
-                     "data_destination_categories", "data_destination_trust_level",
-                     "data_destination_trust_level_category", "event_type"):
+        for name in (
+            "classification_level",
+            "transformations",
+            "data_destination_types",
+            "data_destination_categories",
+            "data_destination_trust_level",
+            "data_destination_trust_level_category",
+            "event_type",
+        ):
             out[name] = self.enum(name)
         description = self.schema["$defs"][ENUMS["classification_level"]].get("description")
         if description:
@@ -140,8 +151,7 @@ def parse_schema(raw: bytes, source: str = "the schema") -> dict[str, Any]:
     defs = schema.get("$defs") if isinstance(schema, dict) else None
     if not isinstance(defs, dict) or not isinstance((defs.get("rule") or {}).get("properties"), dict):
         raise DgVocabularyUnavailable(f"{source} is not dg's rule schema: it has no $defs/rule")
-    missing = sorted(name for name in ENUMS.values()
-                     if not isinstance((defs.get(name) or {}).get("enum"), list))
+    missing = sorted(name for name in ENUMS.values() if not isinstance((defs.get(name) or {}).get("enum"), list))
     if missing:
         raise DgVocabularyUnavailable(f"{source} has no enum {', '.join(missing)}")
     return schema
@@ -159,11 +169,18 @@ def _json_rows(raw: bytes, source: str) -> list[dict[str, str]] | None:
     rows = []
     for item in items:
         if not {"tag", "entity_type", "category", "regulatory_tags"} <= set(item):
-            raise DgVocabularyUnavailable(f"{source} has an entity type without tag, entity_type, category "
-                                          "and regulatory_tags")
-        rows.append({_TAG: str(item["tag"]), _NAME: str(item["entity_type"]), _CATEGORY: str(item["category"]),
-                     _TAGS: json.dumps(list(item["regulatory_tags"] or [])),
-                     _DESCRIPTION: str(item.get("description") or "")})
+            raise DgVocabularyUnavailable(
+                f"{source} has an entity type without tag, entity_type, category and regulatory_tags"
+            )
+        rows.append(
+            {
+                _TAG: str(item["tag"]),
+                _NAME: str(item["entity_type"]),
+                _CATEGORY: str(item["category"]),
+                _TAGS: json.dumps(list(item["regulatory_tags"] or [])),
+                _DESCRIPTION: str(item.get("description") or ""),
+            }
+        )
     return rows
 
 
@@ -183,8 +200,10 @@ def parse_entities(raw: bytes, schema: Mapping[str, Any], source: str = "the ent
         if not {_TAG, _NAME, _CATEGORY, _TAGS} <= set(reader.fieldnames or ()):
             raise DgVocabularyUnavailable(f"{source} has no {_TAG}, {_NAME}, {_CATEGORY} and {_TAGS} columns")
     defs = schema["$defs"]
-    known = {name: set(defs[ENUMS[name]]["enum"]) - {""}
-             for name in ("list_of_entities", "entity_category", "regulatory_tags")}
+    known = {
+        name: set(defs[ENUMS[name]]["enum"]) - {""}
+        for name in ("list_of_entities", "entity_category", "regulatory_tags")
+    }
     out = []
     for row in rows:
         tag = (row.get(_TAG) or "").strip()
@@ -194,23 +213,30 @@ def parse_entities(raw: bytes, schema: Mapping[str, Any], source: str = "the ent
             tags = tuple(json.loads(row.get(_TAGS) or "[]"))
         except ValueError as err:
             raise DgVocabularyUnavailable(f"{source}: {tag}'s regulatory_tags are not a JSON list") from err
-        entity = EntityType(tag=tag, name=(row.get(_NAME) or "").strip(), category=(row.get(_CATEGORY) or "").strip(),
-                            regulatory_tags=tags,
-                            covers=(row.get(_ALIASES) or row.get(_DESCRIPTION) or "").strip().strip("[]"))
+        entity = EntityType(
+            tag=tag,
+            name=(row.get(_NAME) or "").strip(),
+            category=(row.get(_CATEGORY) or "").strip(),
+            regulatory_tags=tags,
+            covers=(row.get(_ALIASES) or row.get(_DESCRIPTION) or "").strip().strip("[]"),
+        )
         if tag not in known["list_of_entities"]:
             raise DgVocabularyUnavailable(f"{source} and the schema disagree: {tag} is not an entityTypeValues")
         if entity.category not in known["entity_category"]:
             raise DgVocabularyUnavailable(
-                f"{source} and the schema disagree: {tag}'s category {entity.category!r} is not a categoryValues")
+                f"{source} and the schema disagree: {tag}'s category {entity.category!r} is not a categoryValues"
+            )
         if set(tags) - known["regulatory_tags"]:
             raise DgVocabularyUnavailable(
-                f"{source} and the schema disagree: {tag}'s tags {list(tags)} are not all regulatoryTagsValues")
+                f"{source} and the schema disagree: {tag}'s tags {list(tags)} are not all regulatoryTagsValues"
+            )
         out.append(entity)
     return tuple(out)
 
 
-def vocabulary_of(schema_raw: bytes, entities_raw: bytes, schema_source: str = "the schema",
-                  entities_source: str = "the entity list") -> DgVocabulary:
+def vocabulary_of(
+    schema_raw: bytes, entities_raw: bytes, schema_source: str = "the schema", entities_source: str = "the entity list"
+) -> DgVocabulary:
     """The vocabulary from the schema's and the entity list's bytes."""
     schema = parse_schema(schema_raw, schema_source)
     entities = parse_entities(entities_raw, schema, entities_source)
@@ -218,10 +244,12 @@ def vocabulary_of(schema_raw: bytes, entities_raw: bytes, schema_source: str = "
     return DgVocabulary(schema=schema, entities=entities, digest=digest)
 
 
-def fetch_dg_vocabulary(schema_source: str, entities_source: str, token: str | None = None,
-                        timeout: float = 10.0) -> DgVocabulary:
+def fetch_dg_vocabulary(
+    schema_source: str, entities_source: str, token: str | None = None, timeout: float = 10.0
+) -> DgVocabulary:
     """dg's rule schema and entity list, each read from a path or an ``http(s)://`` URL, checked
     against each other. Raises ``DgVocabularyUnavailable`` when either cannot be read or they
     disagree; never returns a partial vocabulary."""
-    return vocabulary_of(_read(schema_source, token, timeout), _read(entities_source, token, timeout),
-                         schema_source, entities_source)
+    return vocabulary_of(
+        _read(schema_source, token, timeout), _read(entities_source, token, timeout), schema_source, entities_source
+    )

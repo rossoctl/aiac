@@ -38,8 +38,13 @@ def keycloak():
             requests.append({"path": self.path, "auth": self.headers.get("authorization")})
             if self.headers.get("authorization") != "Bearer tok-1":
                 return self._answer(401, {"error": "unauthorized"})
-            self._answer(200, [{"name": n} for n in (
-                "tester", "offline_access", "developer", "uma_authorization", "default-roles-platform")])
+            self._answer(
+                200,
+                [
+                    {"name": n}
+                    for n in ("tester", "offline_access", "developer", "uma_authorization", "default-roles-platform")
+                ],
+            )
 
         def log_message(self, *args):
             pass

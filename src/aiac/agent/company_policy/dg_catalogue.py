@@ -41,9 +41,7 @@ def _fields(rule: dict) -> dict:
     }
 
 
-def fetch_dg_catalogue(
-    base_url: str, token: str | None = None, timeout: float = 10.0
-) -> dict[str, dict]:
+def fetch_dg_catalogue(base_url: str, token: str | None = None, timeout: float = 10.0) -> dict[str, dict]:
     """Each rule of dg's catalogue, by id (``DG-001`` ...), with its ``name``, ``explanation``,
     ``event_type``, ``data_items``, ``data_destinations`` and ``enforcement``, in dg's order (by id),
     read from dg's API at ``base_url`` (e.g. ``http://data-governance-ui.data-governance:8080``).
@@ -66,8 +64,7 @@ def fetch_dg_catalogue(
                     params["cursor"] = cursor
                 response = client.get(url, params=params)
                 if response.status_code != 200:
-                    raise DgCatalogueUnavailable(
-                        f"dg answered {response.status_code} at {url}: {response.text[:200]}")
+                    raise DgCatalogueUnavailable(f"dg answered {response.status_code} at {url}: {response.text[:200]}")
                 page = response.json()
                 items = page.get("items") if isinstance(page, dict) else None
                 if not isinstance(items, list):

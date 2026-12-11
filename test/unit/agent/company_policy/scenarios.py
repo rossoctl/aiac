@@ -20,8 +20,10 @@ CATALOGUE = "data_governance/risk/rules/_policy_data/rules_source.json"
 # operations.
 OPERATIONS = {
     "GitHub.issue_read": "Get information about a specific issue in a GitHub repository.",
-    **{f"GitHub.issue_write.{op}": f"{op} through issue_write"
-       for op in ("close", "reopen", "assign", "label", "edit", "create")},
+    **{
+        f"GitHub.issue_write.{op}": f"{op} through issue_write"
+        for op in ("close", "reopen", "assign", "label", "edit", "create")
+    },
     "GitHub.add_issue_comment": "Add a comment to a specific issue in a GitHub repository.",
 }
 # The fixture's agents, with a description each (the fixture names them only).
@@ -46,10 +48,17 @@ def fixture() -> dict:
 def catalogue() -> dict:
     """dg's shipped catalogue, as fetch_dg_catalogue gives it."""
     rules = json.loads((repo() / CATALOGUE).read_text())["rules"]
-    return {r["rule_id"]: {"name": r["rule_name"], "explanation": r["rule_decision"]["explanation"],
-                           "event_type": r.get("event_type") or "", "data_items": r.get("data_items") or [],
-                           "data_destinations": r.get("data_destinations") or [],
-                           "enforcement": r["rule_decision"].get("enforcement_type") or ""} for r in rules}
+    return {
+        r["rule_id"]: {
+            "name": r["rule_name"],
+            "explanation": r["rule_decision"]["explanation"],
+            "event_type": r.get("event_type") or "",
+            "data_items": r.get("data_items") or [],
+            "data_destinations": r.get("data_destinations") or [],
+            "enforcement": r["rule_decision"].get("enforcement_type") or "",
+        }
+        for r in rules
+    }
 
 
 def facts(scenario: dict, environment: dict) -> tuple[dict, dict, list[str]]:

@@ -13,8 +13,7 @@ ORG = {"kind": "organisation"}
 
 def rule(text="S.", **fields) -> dict:
     out = {"source_text": text, "rule_decision": {"enforcement_type": fields.pop("outcome", "block")}}
-    data = {k: fields.pop(k) for k in ("regulatory_tags", "list_of_entities", "classification_level")
-            if k in fields}
+    data = {k: fields.pop(k) for k in ("regulatory_tags", "list_of_entities", "classification_level") if k in fields}
     if "category" in fields:
         data["entities"] = [{"category": fields.pop("category")}]
     if data:
@@ -28,7 +27,11 @@ def rule(text="S.", **fields) -> dict:
 def test_the_normal_form_adds_the_scopes_agent():
     agent = {"kind": "agent", "processing_agents": ["qa"]}
     assert normal(rule(regulatory_tags=["PII"]), agent) == {
-        "source_text": "S.", "regulatory_tags": ["PII"], "processing_agents": ["qa"], "enforcement_type": "block"}
+        "source_text": "S.",
+        "regulatory_tags": ["PII"],
+        "processing_agents": ["qa"],
+        "enforcement_type": "block",
+    }
 
 
 def test_rules_differing_in_one_list_merge():
@@ -38,24 +41,34 @@ def test_rules_differing_in_one_list_merge():
     assert len(merged([a, c])) == 2
 
 
-@pytest.mark.parametrize(("constraint", "value", "ok"), [
-    ({"equals": ["A", "B"]}, ["B", "A"], True),
-    ({"equals": ["A"]}, ["A", "B"], False),
-    ({"includes": ["A"], "within": ["A", "B"]}, ["A", "B"], True),
-    ({"includes": ["A"], "within": ["A", "B"]}, ["A", "C"], False),
-    ({"includes_any": ["A", "B"], "within": ["A", "B", "C"]}, ["C", "B"], True),
-    ({"includes_any": ["A", "B"], "within": ["A", "B", "C"]}, ["C"], False),
-    ({"optional": True, "within": ["x"]}, "x", True),
-    ({"optional": True, "within": ["x"]}, "y", False),
-    ({"absent": True}, "y", False),
-])
+@pytest.mark.parametrize(
+    ("constraint", "value", "ok"),
+    [
+        ({"equals": ["A", "B"]}, ["B", "A"], True),
+        ({"equals": ["A"]}, ["A", "B"], False),
+        ({"includes": ["A"], "within": ["A", "B"]}, ["A", "B"], True),
+        ({"includes": ["A"], "within": ["A", "B"]}, ["A", "C"], False),
+        ({"includes_any": ["A", "B"], "within": ["A", "B", "C"]}, ["C", "B"], True),
+        ({"includes_any": ["A", "B"], "within": ["A", "B", "C"]}, ["C"], False),
+        ({"optional": True, "within": ["x"]}, "x", True),
+        ({"optional": True, "within": ["x"]}, "y", False),
+        ({"absent": True}, "y", False),
+    ],
+)
 def test_constraints(constraint, value, ok):
     assert holds(constraint, value) is ok
 
 
 def test_an_alternative_requires_the_fields_it_does_not_name_absent():
-    match = {"rules": {"R1": {"data": [{"regulatory_tags": {"equals": ["PII"]}}], "destination": [{}],
-                              "enforcement_type": {"equals": "block"}}}}
+    match = {
+        "rules": {
+            "R1": {
+                "data": [{"regulatory_tags": {"equals": ["PII"]}}],
+                "destination": [{}],
+                "enforcement_type": {"equals": "block"},
+            }
+        }
+    }
     assert mismatches(match, ORG, [rule(regulatory_tags=["PII"])], [], []) == []
     assert mismatches(match, ORG, [rule(regulatory_tags=["PII"], list_of_entities=["EMAIL"])], [], [])
     assert mismatches(match, ORG, [rule(regulatory_tags=["PII"], types=["github"])], [], [])
@@ -64,8 +77,11 @@ def test_an_alternative_requires_the_fields_it_does_not_name_absent():
 
 
 def test_unclear_and_elsewhere():
-    match = {"rules": {}, "unclear": {"must_report": [["A.", "B."]], "may_report": ["A.", "B."]},
-             "elsewhere": {"must_route": [{"text": "Only testers close an issue.", "to": "access_control"}]}}
+    match = {
+        "rules": {},
+        "unclear": {"must_report": [["A.", "B."]], "may_report": ["A.", "B."]},
+        "elsewhere": {"must_route": [{"text": "Only testers close an issue.", "to": "access_control"}]},
+    }
     assert mismatches(match, ORG, [], [("B.", "why")], ["Only testers close an issue"]) == []
     assert mismatches(match, ORG, [], [], ["Only testers close an issue"])
     assert mismatches(match, ORG, [], [("B.", "why"), ("C.", "why")], ["Only testers close an issue"])

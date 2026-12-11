@@ -335,9 +335,7 @@ def _role_contract(role: Role) -> str:
     """The role-focal proposer's contract: the names, plus a basis per rule over the focal role's
     numbered description sentences."""
     numbered = "\n".join(f"{i}. {x}" for i, x in enumerate(_description_sentences(role.description), 1))
-    return (
-        f"{_ROLE_CONTRACT}\n\nFOCAL ROLE DESCRIPTION SENTENCES:\n{numbered or '(none)'}\n\n{_ROLE_BASIS_CONTRACT}"
-    )
+    return f"{_ROLE_CONTRACT}\n\nFOCAL ROLE DESCRIPTION SENTENCES:\n{numbered or '(none)'}\n\n{_ROLE_BASIS_CONTRACT}"
 
 
 def _ground_basis(description: str | None, rb: RuleBasis | None, effect: RuleEffect) -> dict[str, Any]:
@@ -363,6 +361,8 @@ def _ground_basis(description: str | None, rb: RuleBasis | None, effect: RuleEff
     if named:
         return {"basis": " ".join(named), "basis_source": "sentence", "limit": limit}
     return {"basis": text, "basis_source": "description", "limit": limit}
+
+
 _SCOPE_CONTRACT = (
     "Return roles_with_access_names (subset of candidate role names), roles_denied_access_names "
     "(explicit prohibitions, subset of candidates) + reasoning."

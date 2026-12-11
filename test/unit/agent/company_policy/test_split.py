@@ -36,8 +36,10 @@ _SEAM = "aiac.agent.company_policy.split._split_call"
 # A GitHub MCP server's operations, as a platform would name them: issue_write decided per operation.
 OPS = {
     "GitHub.issue_read": "Get information about a specific issue in a GitHub repository.",
-    **{f"GitHub.issue_write.{op}": f"{op} through issue_write"
-       for op in ("close", "reopen", "assign", "label", "edit", "create")},
+    **{
+        f"GitHub.issue_write.{op}": f"{op} through issue_write"
+        for op in ("close", "reopen", "assign", "label", "edit", "create")
+    },
     "GitHub.add_issue_comment": "Add a comment to a specific issue in a GitHub repository.",
     "GitHub.search_issues": "Search for issues in GitHub repositories.",
     "GitHub.delete_repository": "Delete a GitHub repository.",
@@ -50,17 +52,26 @@ ROLES = ["developer", "tester"]
 # dg's catalogue as fetch_dg_catalogue gives it.
 CATALOGUE = {"DG-001": DG_001}
 FACTS = (OPS, AGENTS, ROLES, CATALOGUE, VOCABULARY)
-STORY = ("Developers and testers may read issues, comment on them and label them. Only testers close an issue, "
-         "and the QA sign-off agent is used by testers only. Personal data and restricted data must not be sent "
-         "to an untrusted external destination.")
+STORY = (
+    "Developers and testers may read issues, comment on them and label them. Only testers close an issue, "
+    "and the QA sign-off agent is used by testers only. Personal data and restricted data must not be sent "
+    "to an untrusted external destination."
+)
 
 
 def test_a_rule_naming_what_does_not_exist_is_not_enforced_in_part():
     written = {"source_text": "PII stays inside.", "data_items": [{"regulatory_tags": ["PII"]}]}
     found = Split(
         role_rules=[
-            RoleRule(text="Only testers close an issue.", kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"]),
-            RoleRule(text="Only admins delete.", kind="restrict", operations=["GitHub.delete_repository"], roles=["admin"]),
+            RoleRule(
+                text="Only testers close an issue.",
+                kind="restrict",
+                operations=["GitHub.issue_write.close"],
+                roles=["tester"],
+            ),
+            RoleRule(
+                text="Only admins delete.", kind="restrict", operations=["GitHub.delete_repository"], roles=["admin"]
+            ),
             RoleRule(text="Bots never merge.", kind="restrict", operations=["GitHub.merge"], roles=["tester"]),
             RoleRule(text="QA is for testers.", kind="restrict", agents=["qa-bot"], roles=["tester"]),
             RoleRule(text="Anyone comments.", kind="restrict", operations=["GitHub.add_issue_comment"], roles=[]),
@@ -71,8 +82,13 @@ def test_a_rule_naming_what_does_not_exist_is_not_enforced_in_part():
     out = checked(found, OPS, AGENTS, ROLES)
     assert [r.text for r in out.role_rules] == ["Only testers close an issue."]
     assert out.data_rules == [written], "data rules were checked by the split"
-    assert out.unmatched == ["Be kind.", "Only admins delete.", "Bots never merge.", "QA is for testers.",
-                             "Anyone comments."]
+    assert out.unmatched == [
+        "Be kind.",
+        "Only admins delete.",
+        "Bots never merge.",
+        "QA is for testers.",
+        "Anyone comments.",
+    ]
 
 
 def test_an_empty_policy_is_no_rules_without_an_llm_call():
@@ -99,28 +115,58 @@ def test_the_prompt_lists_the_facts_the_catalogue_by_id_and_dgs_vocabulary():
     assert facts["policy_scope"] == {"kind": "agent", "processing_agents": ["qa-signoff"]}
     assert facts["data_governance_catalogue"] == [{"id": "DG-001", **DG_001}]
     # The vocabulary is the one given, as data: its values, not a list kept in the prompt.
-    assert facts["dg_vocabulary"] == {**VOCABULARY.for_prompt(),
-                                      "outcomes": ["block", "mask", "redact", "require_approval", "escalate"]}
+    assert facts["dg_vocabulary"] == {
+        **VOCABULARY.for_prompt(),
+        "outcomes": ["block", "mask", "redact", "require_approval", "escalate"],
+    }
 
 
 def test_the_component_exports_its_models_and_calls():
     assert set(company_policy.__all__) == {
-        "KIND_UNCLEAR", "NOT_A_DG_RULE", "NOT_VERBATIM", "ORGANISATION", "OUTCOMES", "DataRule",
-        "DgCatalogueUnavailable", "DgVocabulary", "DgVocabularyUnavailable", "RoleRule", "Split", "Unclear",
-        "agent_scope", "checked", "classified", "errors_of", "fetch_dg_catalogue", "fetch_dg_vocabulary", "quoted",
-        "refused", "split", "template", "unclear", "vocabulary_of"}
+        "KIND_UNCLEAR",
+        "NOT_A_DG_RULE",
+        "NOT_VERBATIM",
+        "ORGANISATION",
+        "OUTCOMES",
+        "DataRule",
+        "DgCatalogueUnavailable",
+        "DgVocabulary",
+        "DgVocabularyUnavailable",
+        "RoleRule",
+        "Split",
+        "Unclear",
+        "agent_scope",
+        "checked",
+        "classified",
+        "errors_of",
+        "fetch_dg_catalogue",
+        "fetch_dg_vocabulary",
+        "quoted",
+        "refused",
+        "split",
+        "template",
+        "unclear",
+        "vocabulary_of",
+    }
 
 
 COMPOUND = "Only testers close an issue, and the QA sign-off agent is used by testers only."
-CLOSE = RoleRule(text="Only testers close an issue", kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"])
-QA = RoleRule(text="the QA sign-off agent is used by testers only.", kind="restrict", agents=["qa-signoff"], roles=["tester"])
+CLOSE = RoleRule(
+    text="Only testers close an issue", kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"]
+)
+QA = RoleRule(
+    text="the QA sign-off agent is used by testers only.", kind="restrict", agents=["qa-signoff"], roles=["tester"]
+)
 
 
 def fake_llm(*rules: RoleRule | DataRule, unclear: list[Unclear] | None = None, quotes: list[str] = ()):
     """The split's LLM seam answering the split with these rules and each quote's retry, in turn,
     with these quotes."""
-    answer = Draft(role_rules=[r for r in rules if isinstance(r, RoleRule)],
-                   data_rules=[r for r in rules if isinstance(r, DataRule)], unclear=unclear or [])
+    answer = Draft(
+        role_rules=[r for r in rules if isinstance(r, RoleRule)],
+        data_rules=[r for r in rules if isinstance(r, DataRule)],
+        unclear=unclear or [],
+    )
     retries = iter(quotes)
 
     def call(messages, schema=Draft):
@@ -137,14 +183,20 @@ def retries(seam) -> list:
 def test_two_rules_from_one_compound_sentence_keep_their_own_clauses():
     with fake_llm(CLOSE, QA):
         found = split(STORY, *FACTS)
-    assert [r.text for r in found.role_rules] == ["Only testers close an issue",
-                                                  "the QA sign-off agent is used by testers only."]
+    assert [r.text for r in found.role_rules] == [
+        "Only testers close an issue",
+        "the QA sign-off agent is used by testers only.",
+    ]
 
 
 def test_a_verbatim_clause_is_kept_with_no_retry():
-    data = DataRule(text="Personal data and restricted data must not be sent to an untrusted external destination.",
-                    regulatory_tags=["PII"], destination_categories=["external"],
-                    destination_trust_level="UNTRUSTED_EXTERNAL", outcome="block")
+    data = DataRule(
+        text="Personal data and restricted data must not be sent to an untrusted external destination.",
+        regulatory_tags=["PII"],
+        destination_categories=["external"],
+        destination_trust_level="UNTRUSTED_EXTERNAL",
+        outcome="block",
+    )
     with fake_llm(CLOSE, data) as seam:
         found = split(STORY, *FACTS)
     assert found.role_rules == [CLOSE] and [r["source_text"] for r in found.data_rules] == [data.text]
@@ -174,8 +226,9 @@ def test_a_clause_that_is_not_verbatim_is_asked_for_again_and_the_verbatim_retry
 
 def test_a_retry_that_is_still_not_verbatim_refuses_the_rule_and_reports_it():
     paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
-    data = DataRule(text="No PII leaves.", regulatory_tags=["PII"], destination_categories=["external"],
-                    outcome="block")
+    data = DataRule(
+        text="No PII leaves.", regulatory_tags=["PII"], destination_categories=["external"], outcome="block"
+    )
     with fake_llm(paraphrase, QA, data, quotes=["Testers alone close issues", "PII never leaves"]) as seam:
         found = split(STORY, *FACTS)
     assert found.role_rules == [QA] and found.data_rules == []
@@ -200,9 +253,12 @@ def test_no_sentence_is_ever_guessed():
     assert "whole_sentence" not in json.dumps(Split.model_json_schema())
 
 
-LABEL = RoleRule(text="Developers and testers may read issues, comment on them and label them", kind="grant",
-                 operations=["GitHub.issue_read", "GitHub.add_issue_comment", "GitHub.issue_write.label"],
-                 roles=["developer", "tester"])
+LABEL = RoleRule(
+    text="Developers and testers may read issues, comment on them and label them",
+    kind="grant",
+    operations=["GitHub.issue_read", "GitHub.add_issue_comment", "GitHub.issue_write.label"],
+    roles=["developer", "tester"],
+)
 
 
 def test_each_role_rule_keeps_the_kind_the_model_classified():
@@ -211,20 +267,23 @@ def test_each_role_rule_keeps_the_kind_the_model_classified():
     assert [(r.text, r.kind) for r in found.role_rules] == [
         ("Developers and testers may read issues, comment on them and label them", "grant"),
         ("Only testers close an issue", "restrict"),
-        ("the QA sign-off agent is used by testers only.", "restrict")]
+        ("the QA sign-off agent is used by testers only.", "restrict"),
+    ]
     assert found.unmatched == []
 
 
 def test_a_rule_whose_kind_is_unclear_is_refused_and_reported_never_guessed():
-    vague = RoleRule(text="Only testers close an issue", kind="unclear", operations=["GitHub.issue_write.close"],
-                     roles=["tester"])
-    kindless = RoleRule(text="the QA sign-off agent is used by testers only.", agents=["qa-signoff"],
-                        roles=["tester"])
+    vague = RoleRule(
+        text="Only testers close an issue", kind="unclear", operations=["GitHub.issue_write.close"], roles=["tester"]
+    )
+    kindless = RoleRule(text="the QA sign-off agent is used by testers only.", agents=["qa-signoff"], roles=["tester"])
     with fake_llm(LABEL, vague, kindless) as seam:
         found = split(STORY, *FACTS)
     assert found.role_rules == [LABEL]
-    assert found.unmatched == ["kind unclear: Only testers close an issue",
-                               "kind unclear: the QA sign-off agent is used by testers only."]
+    assert found.unmatched == [
+        "kind unclear: Only testers close an issue",
+        "kind unclear: the QA sign-off agent is used by testers only.",
+    ]
     assert seam.call_count == 1, "no retry for a kind: it is refused"
     assert unclear("x") == "kind unclear: x"
 
@@ -239,8 +298,7 @@ def test_a_kind_the_model_answers_with_another_word_is_unclear():
 
 
 def test_a_verbatim_rule_of_unclear_kind_is_refused_after_its_quote():
-    paraphrase = RoleRule(text="Testers alone close issues", operations=["GitHub.issue_write.close"],
-                          roles=["tester"])
+    paraphrase = RoleRule(text="Testers alone close issues", operations=["GitHub.issue_write.close"], roles=["tester"])
     with fake_llm(paraphrase, quotes=["Only testers close an issue"]):
         found = split(STORY, *FACTS)
     assert found.role_rules == [] and found.unmatched == ["kind unclear: Only testers close an issue"]
@@ -278,4 +336,6 @@ def test_split_the_story_policy():
     assert close[0].kind == "restrict" and qa[0].kind == "restrict"
     assert base[0].kind == "grant"
     assert sorted(json.dumps(r["data_items"]) for r in found.data_rules) == [
-        '[{"classification_level": "RESTRICTED"}]', '[{"regulatory_tags": ["PII"]}]']
+        '[{"classification_level": "RESTRICTED"}]',
+        '[{"regulatory_tags": ["PII"]}]',
+    ]

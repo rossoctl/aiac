@@ -39,7 +39,29 @@ from .dg_vocabulary import DgVocabulary, DgVocabularyUnavailable, fetch_dg_vocab
 from .models import DataRule, RoleRule, Split, Unclear
 from .split import KIND_UNCLEAR, NOT_A_DG_RULE, NOT_VERBATIM, checked, classified, quoted, refused, split, unclear
 
-__all__ = ["KIND_UNCLEAR", "NOT_A_DG_RULE", "NOT_VERBATIM", "ORGANISATION", "OUTCOMES", "DataRule",
-           "DgCatalogueUnavailable", "DgVocabulary", "DgVocabularyUnavailable", "RoleRule", "Split", "Unclear",
-           "agent_scope", "checked", "classified", "errors_of", "fetch_dg_catalogue", "fetch_dg_vocabulary",
-           "quoted", "refused", "split", "template", "unclear", "vocabulary_of"]
+__all__ = [
+    "KIND_UNCLEAR",
+    "NOT_A_DG_RULE",
+    "NOT_VERBATIM",
+    "ORGANISATION",
+    "OUTCOMES",
+    "DataRule",
+    "DgCatalogueUnavailable",
+    "DgVocabulary",
+    "DgVocabularyUnavailable",
+    "RoleRule",
+    "Split",
+    "Unclear",
+    "agent_scope",
+    "checked",
+    "classified",
+    "errors_of",
+    "fetch_dg_catalogue",
+    "fetch_dg_vocabulary",
+    "quoted",
+    "refused",
+    "split",
+    "template",
+    "unclear",
+    "vocabulary_of",
+]

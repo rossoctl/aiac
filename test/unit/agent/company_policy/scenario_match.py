@@ -15,8 +15,12 @@ from typing import Any
 LIST_FIELDS = ("regulatory_tags", "list_of_entities", "types", "categories", "transformations")
 DATA_FIELDS = ("regulatory_tags", "list_of_entities", "entity_category", "classification_level")
 DESTINATION_FIELDS = ("types", "categories", "trust_level", "trust_level_category", "event_type")
-_DEST = {"types": "data_destination_types", "categories": "data_destination_categories",
-         "trust_level": "data_destination_trust_level", "trust_level_category": "data_destination_trust_level_category"}
+_DEST = {
+    "types": "data_destination_types",
+    "categories": "data_destination_categories",
+    "trust_level": "data_destination_trust_level",
+    "trust_level_category": "data_destination_trust_level_category",
+}
 _ABSENT = object()
 
 
@@ -103,7 +107,8 @@ def _alternative(rule: Mapping[str, Any], alternatives: Sequence[Mapping[str, An
     name is absent."""
     for alt in alternatives:
         if all(holds(c, rule.get(f, _ABSENT)) for f, c in alt.items()) and all(
-                f not in rule for f in fields if f not in alt):
+            f not in rule for f in fields if f not in alt
+        ):
             return True
     return False
 
@@ -139,8 +144,13 @@ def _same_sentence(a: str, b: str) -> bool:
     return a.strip().rstrip(".!?").strip() == b.strip().rstrip(".!?").strip()
 
 
-def mismatches(match: Mapping[str, Any], scope: Mapping[str, Any], data_rules: list[dict],
-               reported: list[tuple[str, str]], role_texts: list[str]) -> list[str]:
+def mismatches(
+    match: Mapping[str, Any],
+    scope: Mapping[str, Any],
+    data_rules: list[dict],
+    reported: list[tuple[str, str]],
+    role_texts: list[str],
+) -> list[str]:
     """Why a split's output does not meet a scenario's ``match``, empty when it does.
 
     ``data_rules`` are the split's data rules (dg's format), ``reported`` its reported sentences as

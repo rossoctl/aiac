@@ -1033,8 +1033,9 @@ def test_a_limit_is_never_kept_on_a_grant_and_whitespace_is_not_a_paraphrase():
         RoleSelection(
             granted_scope_names=["issue_write.close"],
             reasoning="r",
-            rule_bases=[RuleBasis(scope_name="issue_write.close", basis=["  It reads an issue and\n its history,"],
-                                  limit=True)],
+            rule_bases=[
+                RuleBasis(scope_name="issue_write.close", basis=["  It reads an issue and\n its history,"], limit=True)
+            ],
         )
     )
     close = rules["issue_write.close"]
@@ -1052,9 +1053,11 @@ def test_the_basis_fields_stay_out_of_the_stored_policy_model():
     from aiac.idp.configuration.models import ServiceType
     from aiac.policy.model.models import ServicePolicyModel
 
-    rule = PolicyRule(role=_role(), scope=_scope(), effect=RuleEffect.DENY, basis="x", basis_source="quoted",
-                      limit=True)
+    rule = PolicyRule(
+        role=_role(), scope=_scope(), effect=RuleEffect.DENY, basis="x", basis_source="quoted", limit=True
+    )
     assert not {"basis", "basis_source", "limit"} & set(rule.model_dump())
-    spm = ServicePolicyModel(service_id="t", service_type=ServiceType.TOOL, owned_roles=[], owned_scopes=[],
-                             inbound_deny_rules=[rule])
+    spm = ServicePolicyModel(
+        service_id="t", service_type=ServiceType.TOOL, owned_roles=[], owned_scopes=[], inbound_deny_rules=[rule]
+    )
     assert "basis" not in spm.model_dump_json()

@@ -26,8 +26,10 @@ def files(tmp_path):
 @pytest.fixture
 def dg() -> Iterator[tuple[str, dict]]:
     """A fake dg serving the schema and the entity list; ``answers`` maps a path to (status, body)."""
-    box: dict = {"answers": {"/schema": (200, json.dumps(SCHEMA).encode()), "/entities": (200, ENTITIES_CSV.encode())},
-                 "headers": []}
+    box: dict = {
+        "answers": {"/schema": (200, json.dumps(SCHEMA).encode()), "/entities": (200, ENTITIES_CSV.encode())},
+        "headers": [],
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - http.server's name
@@ -80,15 +82,20 @@ def test_the_prompt_is_given_the_schemas_values_and_the_entity_list():
     assert shown["classification_level"] == ["RESTRICTED", "CONFIDENTIAL", "INTERNAL", "PUBLIC"]
 
 
-@pytest.mark.parametrize(("change", "match"), [
-    (lambda s, e: (s, e.replace(",EMAIL,", ",EMAIL2,")), "EMAIL2 is not an entityTypeValues"),
-    (lambda s, e: (s, e.replace("person.govID", "person.gov")), "category 'person.gov'"),
-    (lambda s, e: (s, e.replace('[""PI"", ""PCI""]', '[""PCI"", ""HIPAA""]')), "not all regulatoryTagsValues"),
-    (lambda s, e: ({**s, "$defs": {k: v for k, v in s["$defs"].items() if k != "trustLevelValues"}}, e),
-     "no enum trustLevelValues"),
-    (lambda s, e: ({"$defs": {}}, e), "no \\$defs/rule"),
-    (lambda s, e: (s, "a,b\n1,2\n"), "columns"),
-])
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (lambda s, e: (s, e.replace(",EMAIL,", ",EMAIL2,")), "EMAIL2 is not an entityTypeValues"),
+        (lambda s, e: (s, e.replace("person.govID", "person.gov")), "category 'person.gov'"),
+        (lambda s, e: (s, e.replace('[""PI"", ""PCI""]', '[""PCI"", ""HIPAA""]')), "not all regulatoryTagsValues"),
+        (
+            lambda s, e: ({**s, "$defs": {k: v for k, v in s["$defs"].items() if k != "trustLevelValues"}}, e),
+            "no enum trustLevelValues",
+        ),
+        (lambda s, e: ({"$defs": {}}, e), "no \\$defs/rule"),
+        (lambda s, e: (s, "a,b\n1,2\n"), "columns"),
+    ],
+)
 def test_a_schema_and_an_entity_list_that_disagree_are_no_vocabulary(tmp_path, change, match):
     schema, entities = change(json.loads(json.dumps(SCHEMA)), ENTITIES_CSV)
     (tmp_path / "s.json").write_text(json.dumps(schema))
@@ -119,19 +126,32 @@ def _as_dg_json(csv_text: str) -> bytes:
     """The entity list in the JSON form dg serves at ``GET /risk/rules/entity-types``."""
     import csv as _csv
     import io as _io
+
     rows = list(_csv.DictReader(_io.StringIO(csv_text)))
-    return json.dumps({"entity_types": [
-        {"tag": r["TAG"], "entity_type": r["Entity Type"], "category": r["Category"],
-         "regulatory_tags": json.loads(r["regulatory_tags"] or "[]"),
-         "description": r.get("Entity type description", ""), "detail": ""} for r in rows]}).encode()
+    return json.dumps(
+        {
+            "entity_types": [
+                {
+                    "tag": r["TAG"],
+                    "entity_type": r["Entity Type"],
+                    "category": r["Category"],
+                    "regulatory_tags": json.loads(r["regulatory_tags"] or "[]"),
+                    "description": r.get("Entity type description", ""),
+                    "detail": "",
+                }
+                for r in rows
+            ]
+        }
+    ).encode()
 
 
 def test_dgs_json_entity_list_gives_the_same_entity_types_as_its_csv(dg):
     url, box = dg
     box["answers"]["/entities"] = (200, _as_dg_json(ENTITIES_CSV))
     vocabulary = fetch_dg_vocabulary(f"{url}/schema", f"{url}/entities")
-    assert [(e.tag, e.name, e.category, e.regulatory_tags) for e in vocabulary.entities] == \
-        [(e.tag, e.name, e.category, e.regulatory_tags) for e in VOCABULARY.entities]
+    assert [(e.tag, e.name, e.category, e.regulatory_tags) for e in vocabulary.entities] == [
+        (e.tag, e.name, e.category, e.regulatory_tags) for e in VOCABULARY.entities
+    ]
 
 
 def test_json_without_an_entity_types_list_is_no_vocabulary(dg):

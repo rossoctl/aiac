@@ -33,44 +33,86 @@ SCHEMA = {
         "trustLevelValues": _enum("TRUSTED_INTERNAL", "TRUSTED_PARTNER", "UNTRUSTED_EXTERNAL"),
         "trustLevelCategoryValues": {"type": "string", "enum": ["TRUSTED", "UNTRUSTED"]},
         "eventTypeValues": _enum("external_sharing", "internal_sharing"),
-        "enforcementTypeValues": _enum("allow", "block", "redact", "mask", "escalate", "require_approval",
-                                       "warn", "log_only"),
+        "enforcementTypeValues": _enum(
+            "allow", "block", "redact", "mask", "escalate", "require_approval", "warn", "log_only"
+        ),
         "ruleCategoriesValues": _enum("data_exfiltration", "pii_exposure"),
         "riskLevelValues": _enum("critical", "high", "medium", "low"),
-        "entity": {"type": "object", "additionalProperties": False, "properties": {
-            "entity_type": {"$ref": "#/$defs/entityTypeValues"}, "category": {"$ref": "#/$defs/categoryValues"}}},
-        "dataItem": {"type": "object", "additionalProperties": False, "properties": {
-            "entities": _array("entity"), "list_of_entities": _array("entityTypeValues"),
-            "classification_level": {"$ref": "#/$defs/classificationLevelValues"},
-            "regulatory_tags": _array("regulatoryTagsValues")}},
-        "dataDestination": {"type": "object", "additionalProperties": False, "properties": {
-            "data_destination_types": _array("dataDestinationTypeValues"),
-            "data_destination_categories": _array("dataCategoryValues"),
-            "data_destination_trust_level": {"$ref": "#/$defs/trustLevelValues"},
-            "data_destination_trust_level_category": {"$ref": "#/$defs/trustLevelCategoryValues"}}},
-        "dataLineage": {"type": "object", "additionalProperties": False, "properties": {
-            "transformations": _array("transformationTypeValues")}},
-        "processingAgent": {"type": "object", "required": ["agent_name"], "additionalProperties": False,
-                            "properties": {"agent_name": {"type": "string"}}},
-        "ruleSource": {"type": "object", "required": ["document_name"], "additionalProperties": False,
-                       "properties": {"document_name": {"type": "string"}, "version": {"type": "string"}}},
-        "ruleDecision": {"type": "object", "required": ["explanation", "confidence"], "additionalProperties": False,
-                         "properties": {"risk_level": {"$ref": "#/$defs/riskLevelValues"},
-                                        "enforcement_type": {"$ref": "#/$defs/enforcementTypeValues"},
-                                        "allowed_actions": {"type": "array"},
-                                        "explanation": {"type": "string"},
-                                        "confidence": {"type": "number", "minimum": 0, "maximum": 1}}},
+        "entity": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "entity_type": {"$ref": "#/$defs/entityTypeValues"},
+                "category": {"$ref": "#/$defs/categoryValues"},
+            },
+        },
+        "dataItem": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "entities": _array("entity"),
+                "list_of_entities": _array("entityTypeValues"),
+                "classification_level": {"$ref": "#/$defs/classificationLevelValues"},
+                "regulatory_tags": _array("regulatoryTagsValues"),
+            },
+        },
+        "dataDestination": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "data_destination_types": _array("dataDestinationTypeValues"),
+                "data_destination_categories": _array("dataCategoryValues"),
+                "data_destination_trust_level": {"$ref": "#/$defs/trustLevelValues"},
+                "data_destination_trust_level_category": {"$ref": "#/$defs/trustLevelCategoryValues"},
+            },
+        },
+        "dataLineage": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"transformations": _array("transformationTypeValues")},
+        },
+        "processingAgent": {
+            "type": "object",
+            "required": ["agent_name"],
+            "additionalProperties": False,
+            "properties": {"agent_name": {"type": "string"}},
+        },
+        "ruleSource": {
+            "type": "object",
+            "required": ["document_name"],
+            "additionalProperties": False,
+            "properties": {"document_name": {"type": "string"}, "version": {"type": "string"}},
+        },
+        "ruleDecision": {
+            "type": "object",
+            "required": ["explanation", "confidence"],
+            "additionalProperties": False,
+            "properties": {
+                "risk_level": {"$ref": "#/$defs/riskLevelValues"},
+                "enforcement_type": {"$ref": "#/$defs/enforcementTypeValues"},
+                "allowed_actions": {"type": "array"},
+                "explanation": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+        },
         # dg's rule format before it took written rules: no source_text, no unless.
-        "rule": {"type": "object", "required": ["rule_name", "rule_id", "rule_categories", "rule_sources",
-                                                "rule_decision"],
-                 "additionalProperties": False, "properties": {
-                     "rule_name": {"type": "string"}, "rule_id": {"type": "string"},
-                     "rule_categories": _array("ruleCategoriesValues"), "rule_sources": _array("ruleSource"),
-                     "event_type": {"$ref": "#/$defs/eventTypeValues"}, "data_items": _array("dataItem"),
-                     "data_destinations": _array("dataDestination"),
-                     "data_lineage": {"$ref": "#/$defs/dataLineage"},
-                     "processing_agents": _array("processingAgent"),
-                     "rule_decision": {"$ref": "#/$defs/ruleDecision"}}},
+        "rule": {
+            "type": "object",
+            "required": ["rule_name", "rule_id", "rule_categories", "rule_sources", "rule_decision"],
+            "additionalProperties": False,
+            "properties": {
+                "rule_name": {"type": "string"},
+                "rule_id": {"type": "string"},
+                "rule_categories": _array("ruleCategoriesValues"),
+                "rule_sources": _array("ruleSource"),
+                "event_type": {"$ref": "#/$defs/eventTypeValues"},
+                "data_items": _array("dataItem"),
+                "data_destinations": _array("dataDestination"),
+                "data_lineage": {"$ref": "#/$defs/dataLineage"},
+                "processing_agents": _array("processingAgent"),
+                "rule_decision": {"$ref": "#/$defs/ruleDecision"},
+            },
+        },
     },
 }
 
@@ -79,9 +121,14 @@ def with_written_rules(schema: dict) -> dict:
     """The schema of a dg that takes written rules: its rule format has source_text and unless."""
     out = json.loads(json.dumps(schema))
     out["$defs"]["ruleException"] = {
-        "type": "object", "minProperties": 1, "additionalProperties": False,
-        "properties": {"accessing_user_roles": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-                       "processing_agents": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": False,
+        "properties": {
+            "accessing_user_roles": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "processing_agents": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        },
+    }
     out["$defs"]["rule"]["properties"]["source_text"] = {"type": "string", "minLength": 1}
     out["$defs"]["rule"]["properties"]["unless"] = {"$ref": "#/$defs/ruleException"}
     return out
@@ -109,7 +156,8 @@ DG_001 = {
     "explanation": "PII detected in payload sent to UNTRUSTED_EXTERNAL destination. Data exfiltration risk.",
     "event_type": "external_sharing",
     "data_items": [{"regulatory_tags": ["PII"]}],
-    "data_destinations": [{"data_destination_categories": ["external"],
-                           "data_destination_trust_level": "UNTRUSTED_EXTERNAL"}],
+    "data_destinations": [
+        {"data_destination_categories": ["external"], "data_destination_trust_level": "UNTRUSTED_EXTERNAL"}
+    ],
     "enforcement": "block",
 }

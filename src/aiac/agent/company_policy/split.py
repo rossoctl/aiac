@@ -82,7 +82,7 @@ def _verbatim(clause: str, policy: str) -> str | None:
     difference of whitespace alone (a line break the model wrote as a space) still matches, and
     the policy's own characters are kept."""
     span = _verbatim_span(clause, policy)
-    return policy[span[0]:span[1]] if span else None
+    return policy[span[0] : span[1]] if span else None
 
 
 # Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
@@ -159,8 +159,9 @@ def _quote_sentence(rule: DataRule, policy: str) -> str | None:
     """A data rule's sentence, whole and verbatim; asked for once more when it is not."""
     sentence = _full_sentence(rule.text, policy)
     if sentence is None:
-        retry = _split_call(build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text,
-                                                   data_rule=True), Quote)
+        retry = _split_call(
+            build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True), Quote
+        )
         sentence = _full_sentence(retry.text, policy)
     return sentence
 
@@ -178,8 +179,9 @@ def _rules_of(drafts: list[DataRule], facts: tuple, policy_version: str) -> tupl
     return rules, errors
 
 
-def written(drafts: list[DataRule], policy: str, facts: tuple,
-            policy_version: str = "") -> tuple[list[dict], list[Unclear]]:
+def written(
+    drafts: list[DataRule], policy: str, facts: tuple, policy_version: str = ""
+) -> tuple[list[dict], list[Unclear]]:
     """The split's data rules as dg's rule format, and the sentences reported instead.
 
     Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
@@ -192,8 +194,11 @@ def written(drafts: list[DataRule], policy: str, facts: tuple,
     for draft in drafts:
         sentence = _quote_sentence(draft, policy)
         if sentence is None:
-            reported.append(Unclear(text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not "
-                                                            "copied whole from the policy"))
+            reported.append(
+                Unclear(
+                    text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy"
+                )
+            )
             continue
         by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
 
@@ -229,8 +234,11 @@ def checked(
     for rule in found.role_rules:
         if rule.kind not in KINDS:
             out.unmatched.append(unclear(rule.text))
-        elif (set(rule.operations) - operations) or (set(rule.agents) - agents) or not rule.roles or (
-            set(rule.roles) - roles
+        elif (
+            (set(rule.operations) - operations)
+            or (set(rule.agents) - agents)
+            or not rule.roles
+            or (set(rule.roles) - roles)
         ):
             out.unmatched.append(rule.text)
         else:
