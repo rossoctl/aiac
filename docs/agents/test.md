@@ -75,6 +75,10 @@ The tests that call a real LLM but need no cluster (see
 `docs/testing/testing-strategy.md` → The `llm` tag). The lane needs only
 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`.
 
+The live tests of the split, the rules builder and the digester moved to sentry
+with their code (s-and-p-team/sentry#14). They run in sentry's own `llm` lane,
+from its checkout: `.venv/bin/pytest -m llm` after `uv sync --extra test --extra llm --extra rules-builder` (see sentry's README).
+
 ```bash
 set -a; . .env; set +a
 .venv/bin/pytest -m llm

@@ -88,7 +88,7 @@ class _FakeConsumer:
 def cluster(monkeypatch):
     """The fake CustomObjectsApi (``get_namespaced_custom_object`` returns the changed combiner), the
     PCE ``resync`` and the NATS consumer, recording the start order in ``cluster.events``."""
-    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "1")
+    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "0")
     monkeypatch.delenv("AIAC_BUNDLE_SERVICE_NAMESPACE", raising=False)
     events: list[str] = []
     objects = MagicMock()

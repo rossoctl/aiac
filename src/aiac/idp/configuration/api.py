@@ -153,7 +153,8 @@ class Configuration:
         Dispatches to the named ``requests.get`` / ``requests.post`` (not ``requests.request``)
         so callers and tests keep a stable, mockable surface. Retries transient failures via
         ``run_upstream``: a connection error, a timeout or a ``5xx`` is tried again up to
-        ``UPSTREAM_MAX_RETRIES`` attempts (default 3) with exponential backoff (1 s, 2 s, …); a
+        ``UPSTREAM_MAX_RETRIES`` times after the first attempt (2 in the manifest; unset, 3) with
+        exponential backoff (1 s, 2 s, …); a
         ``408`` / ``429`` is tried again too; another ``4xx`` is raised at once. A non-OK response
         raises :class:`IdPHTTPError` (``_check``), so callers just consume ``resp.json()``. Retrying
         at this leaf boundary means composite methods (``create_service_role`` /

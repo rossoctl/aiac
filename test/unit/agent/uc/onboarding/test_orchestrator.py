@@ -444,7 +444,7 @@ class TestFirstReadAgainstTheRealLibrary:
     @pytest.fixture(autouse=True)
     def sleeps(self, monkeypatch):
         monkeypatch.setenv("AIAC_PDP_CONFIG_URL", IDP_URL)
-        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "3")
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "2")
         monkeypatch.setenv("ONBOARD_CLIENT_WAIT_ATTEMPTS", "3")
         # Not 1 s or 2 s, so the recorder tells a poll backoff from a library backoff (1 s, 2 s, ...).
         monkeypatch.setenv("ONBOARD_CLIENT_WAIT_BACKOFF", "0.5")
@@ -530,7 +530,7 @@ class TestFirstReadAgainstTheRealLibrary:
         assert not isinstance(ei.value, orchestrator.ServiceNotVisibleError)
         assert ei.value.status_code == 502
         assert isinstance(ei.value.__cause__, IdPHTTPError) and ei.value.__cause__.status == 502
-        assert idp.count(SERVICE_PATH) == 3  # UPSTREAM_MAX_RETRIES attempts in total
+        assert idp.count(SERVICE_PATH) == 3  # the first attempt and UPSTREAM_MAX_RETRIES (2) retries
         assert sleeps == [1, 2]  # the library backoff only
 
 

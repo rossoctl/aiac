@@ -36,7 +36,8 @@ with ``-n 8`` for a near-linear wall-clock speedup — ``orchestrate_prb()`` mak
 LLM calls per scenario, so a plain sequential run is dominated by LLM round-trip latency (a real
 run took ~36 minutes; with ``-n 8`` it's close to 1/8th that). ``pytest-xdist`` is a declared
 `test`-extra dependency (``aiac/pyproject.toml``'s ``[project.optional-dependencies].test``)
-picked up by a normal ``uv sync``/``pip install -e ".[test]"`` — no separate install step needed:
+picked up by a normal ``uv sync`` (sentry comes from its pinned git source; a plain pip install
+would not read ``[tool.uv.sources]``) — no separate install step needed:
     .venv/bin/pytest eval/test_policy_pipeline_correctness_prb.py \
         -m eval -n 8 -v -s
 """

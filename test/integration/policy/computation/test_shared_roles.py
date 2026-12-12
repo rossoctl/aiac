@@ -50,8 +50,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from sentry.rules_builder import graph
 
-from aiac.agent.policy_rules_builder import graph
 from aiac.agent.uc.onboarding.policy_builder.builder import ServicePolicyBuilder
 from aiac.idp.configuration.api import Configuration
 from aiac.idp.configuration.models import ServiceType
@@ -186,10 +186,12 @@ class _NoRequests:
 
 def _patch_bound(monkeypatch: pytest.MonkeyPatch, module, name: str, fake) -> None:
     """Replace ``module.<name>`` and each ``from module import name`` binding of it in a loaded
-    ``aiac`` module — the import sites that the real code uses, found by identity."""
+    ``aiac`` or ``sentry`` module — the import sites that the real code uses, found by identity. The
+    rules builder is sentry's (s-and-p-team/sentry#14): its seam is bound in ``sentry.rules_builder``'s
+    modules (``graph``, ``conflict_enrichment``, ``diagnostic``), not in aiac's re-exports."""
     original = getattr(module, name)
     for module_name, loaded in list(sys.modules.items()):
-        if module_name.startswith("aiac.") and getattr(loaded, name, None) is original:
+        if module_name.startswith(("aiac.", "sentry.")) and getattr(loaded, name, None) is original:
             monkeypatch.setattr(loaded, name, fake)
 
 

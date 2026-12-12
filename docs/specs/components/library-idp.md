@@ -191,10 +191,11 @@ changes most other Keycloak errors to `502`, a Keycloak `4xx` included (see
 retries a request that Keycloak refuses with a `4xx` on those routes, and it gets the same answer each
 time.
 
-A request is made at most `UPSTREAM_MAX_RETRIES` times in total (default `3`: the first attempt and
-two retries), with exponential backoff between the attempts: 1 s, 2 s, 4 s, …, at most 30 s. After
+A request is made once and then retried at most `UPSTREAM_MAX_RETRIES` times (the Agent's ConfigMap
+sets `2`: the first attempt and two retries; unset, the default is `3` retries, 4 attempts; `0` is no
+retry), with exponential backoff between the attempts: 1 s, 2 s, 4 s, …, at most 30 s. After
 the last attempt, the last error is raised (not a tenacity `RetryError`). `UPSTREAM_MAX_RETRIES` is
-read at each call; a value that is not a positive integer gives the default. Retry lives inside the library (not in callers), and applies at the leaf request, so composite methods (`create_service_role` / `create_service_scope`) retry each sub-request without compounding.
+read at each call; a value that is not a non-negative integer gives the default. Retry lives inside the library (not in callers), and applies at the leaf request, so composite methods (`create_service_role` / `create_service_scope`) retry each sub-request without compounding.
 
 `is_transient` reads the status from `.response.status_code` first, then from `.status`. Only an
 `int` (or a numeric string) counts as a status, so a stand-in response with no status (for example a
@@ -496,7 +497,7 @@ Read from a `.env` file co-located with `api.py` (`src/aiac/idp/configuration/.e
 |----------|---------|
 | `AIAC_PDP_CONFIG_URL` | `http://127.0.0.1:7071` |
 | `KEYCLOAK_REALM` | none — required by `for_default_realm()` |
-| `UPSTREAM_MAX_RETRIES` | `3` — the attempts per request, in total (read at each call by `aiac.shared.upstream`; see **Transport retries**) |
+| `UPSTREAM_MAX_RETRIES` | `3` — the retries after the first attempt (`2` in the Agent's ConfigMap, 3 attempts in all; `0` is no retry) (read at each call by `aiac.shared.upstream`; see **Transport retries**) |
 
 > **TBD:** whether `AIAC_PDP_CONFIG_URL` should be renamed to `AIAC_IDP_CONFIG_URL`. Not yet decided — keep `AIAC_PDP_CONFIG_URL` until this is resolved.
 

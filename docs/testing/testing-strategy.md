@@ -31,8 +31,8 @@ needs **no cluster**. It lets a cluster-free live-LLM test be selected on its ow
 `llm`-tagged test keeps the placement of its scope level, so a single-unit live-LLM test lives under
 `test/unit/`; the LLM endpoint it reaches is the one exception the tag opts into over the unit
 tree's otherwise "nothing external" rule.
-The live-LLM Policy Rules Builder suite
-(`test/unit/agent/policy_rules_builder/test_graph_live_llm.py`) is the canonical example: it drives
+The live-LLM Policy Rules Builder suite (now sentry's `tests/rules_builder/test_graph_live_llm.py`:
+the rules builder and its tests moved to sentry, s-and-p-team/sentry#14) is the canonical example: it drives
 the real LLM end-to-end (the `_structured_call` seam stays live) and asserts that the emitted
 `(name, effect)` rule set matches the policy text. It mocks only the role/scope descriptions and
 policy source in-process, so it needs an LLM endpoint and nothing else. It **skips cleanly** when `LLM_BASE_URL` / `LLM_MODEL` /

@@ -3,6 +3,24 @@ from typing import Any, NewType
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+# The core models are sentry's (s-and-p-team/sentry#14): one ``Role``, ``RoleKind`` and ``Scope``
+# class everywhere, and the ``aiac.managed`` marker with them. aiac keeps its platform models
+# (``Subject``, ``Service``, ``ServiceType``) and the Keycloak/SPIFFE fields below.
+from sentry.models import AIAC_MANAGED_ATTRIBUTE, Role, RoleKind, Scope
+
+__all__ = [
+    "AIAC_MANAGED_ATTRIBUTE",
+    "SERVICE_TYPE_ATTRIBUTE",
+    "ClientId",
+    "Role",
+    "RoleKind",
+    "Scope",
+    "Service",
+    "ServiceType",
+    "ServiceUuid",
+    "Subject",
+]
+
 
 class ServiceType(str, Enum):
     """Canonical service-type vocabulary, shared by the IdP library, the IdP service, and the
@@ -16,42 +34,11 @@ class ServiceType(str, Enum):
     TOOL = "Tool"
 
 
-class RoleKind(str, Enum):
-    """Whether a role is held by users or by agent service accounts. Mirrors ``ServiceType``'s
-    capitalized ``str``-enum style, so ``RoleKind.USER == "User"`` holds.
-
-    - ``USER`` ⇔ a Keycloak **realm** role; ``Role.actorIds`` are the holder usernames.
-    - ``AGENT`` ⇔ a Keycloak **client** role on an agent's client; ``Role.actorIds`` are the
-      owning agent ``serviceId``(s) (usually one).
-
-    The client/realm ⇔ agent/user invariant (Assumption 3) and the cross-kind invariant
-    (Assumption 1) are enforced upstream at the Keycloak IdP construction boundary (the IdP configuration
-    service), not by the local ``Role`` validator."""
-
-    USER = "User"
-    AGENT = "Agent"
-
-
-# AIAC naming convention: every role and client scope AIAC provisions carries the Keycloak
-# attribute ``aiac.managed`` with value ``true``. Keycloak's own built-ins (default client
-# scopes, ``default-roles-<realm>``) never carry it, so consumers filter on this marker to
-# distinguish AIAC-provisioned entities. Realm-role attribute values are lists of strings
-# (``{"aiac.managed": ["true"]}``); client-scope attribute values are plain strings
-# (``{"aiac.managed": "true"}``) — the helper below tolerates both shapes.
-AIAC_MANAGED_ATTRIBUTE = "aiac.managed"
-
 # Keycloak attribute that carries a service's (client's) type. AIAC calls the concept
 # "service type" everywhere (``Service.type`` ∈ {``Agent``,``Tool``}); the underlying Keycloak
 # client attribute is named ``client.type``. The value is a plain string (``"Agent"``/``"Tool"``,
 # capitalized to match ``ServiceType``) — a list value fails resolution → type ``None``.
 SERVICE_TYPE_ATTRIBUTE = "client.type"
-
-
-def _is_aiac_managed(attributes: dict[str, Any]) -> bool:
-    value = attributes.get(AIAC_MANAGED_ATTRIBUTE)
-    if isinstance(value, list):
-        return "true" in value
-    return value == "true"
 
 
 class Subject(BaseModel):
@@ -64,40 +51,6 @@ class Subject(BaseModel):
     lastName: str | None = None
     enabled: bool
     roles: list["Role"] = []
-
-
-class Role(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    id: str
-    name: str
-    description: str | None = None
-    composite: bool
-    childRoles: list["Role"] = []
-    attributes: dict[str, Any] = {}
-    # SPM routing metadata. ``kind`` distinguishes a user-held realm role from an agent-held
-    # client role; ``actorIds`` are the holder usernames (USER) or owning agent serviceId(s)
-    # (AGENT). Populated deeply from Keycloak at the IdP construction boundary (the IdP configuration
-    # service); defaulted here so Wave 1 stays backward-compatible with existing Role construction sites.
-    kind: RoleKind = RoleKind.USER
-    actorIds: list[str] = []
-
-    @property
-    def aiac_managed(self) -> bool:
-        """True when this role carries the ``aiac.managed`` provisioning marker."""
-        return _is_aiac_managed(self.attributes)
-
-    @model_validator(mode="after")
-    def _validate_kind_and_actor_ids(self) -> "Role":
-        """Enforce the invariants visible locally: ``kind`` is a valid ``RoleKind`` and
-        ``actorIds`` is a ``list[str]``. The cross-kind invariant (Assumption 1) and the
-        client/realm ⇔ agent/user invariant (Assumption 3) require raw Keycloak facts and are
-        enforced upstream at construction (the IdP configuration service), not here."""
-        if not isinstance(self.kind, RoleKind):
-            raise ValueError("Role.kind must be a RoleKind")
-        if not isinstance(self.actorIds, list) or not all(isinstance(a, str) for a in self.actorIds):
-            raise ValueError("Role.actorIds must be a list[str]")
-        return self
 
 
 # The two ids Keycloak gives every client. They cannot merge: after an offboard the client is gone, so
@@ -157,26 +110,5 @@ class Service(BaseModel):
         return {**data, **updates} if updates else data
 
 
-class Scope(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    id: str
-    name: str
-    description: str | None = None
-    attributes: dict[str, Any] = {}
-    # The serviceId of the owner of this copy — the SPM routing key: a rule ``(role, scope)``
-    # routes to ``SPM(scope.serviceId)``. A shared scope (D32) has one copy for each owner (the
-    # same ``id``, another ``serviceId``), and each copy routes to its owner's SPM.
-    # Populated at the IdP construction boundary (the IdP configuration service); defaulted here so Wave 1 stays
-    # backward-compatible with existing Scope construction sites.
-    serviceId: str = ""
-
-    @property
-    def aiac_managed(self) -> bool:
-        """True when this scope carries the ``aiac.managed`` provisioning marker."""
-        return _is_aiac_managed(self.attributes)
-
-
 Subject.model_rebuild()
-Role.model_rebuild()
 Service.model_rebuild()

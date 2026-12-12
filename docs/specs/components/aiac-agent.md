@@ -259,8 +259,8 @@ The `/apply/*` endpoints return bare HTTP status codes: `200 OK` on success (no 
 | `AIAC_BUNDLE_SERVICE_NAMESPACE` | `rossoctl-system` | ConfigMap `aiac-agent-config` (the code has the same default) — the namespace of the bundle service and its `default` combiner CR, which start check #4 reads |
 | `CHROMA_N_RESULTS` | `10` | ConfigMap. **Status: not built yet** — no code reads it, and no ConfigMap sets it (Phase 2). |
 | `MAX_CHANGES_PER_RUN` | `50` | ConfigMap. **Status: not built yet** — no code reads it, and no ConfigMap sets it. |
-| `UPSTREAM_MAX_RETRIES` | `3` | ConfigMap |
-| `LLM_MAX_RETRIES` | `3` | ConfigMap |
+| `UPSTREAM_MAX_RETRIES` | `2` | ConfigMap — the retries after the first attempt, so 3 attempts in all (unset: sentry's default, 3 retries) |
+| `LLM_MAX_RETRIES` | `2` | ConfigMap — the retries after the first attempt, so 3 attempts in all (unset: sentry's default, 2 retries) |
 | `LLM_RETRY_BACKOFF_MIN` | `1` | ConfigMap |
 | `LLM_RETRY_BACKOFF_MAX` | `30` | ConfigMap |
 | `LLM_REQUEST_TIMEOUT` | `60` | ConfigMap (the code default, if the key is not set, is `120`) |
@@ -289,7 +289,7 @@ ChromaDB collections: `aiac-policies` and `aiac-domain-knowledge`. **Status: not
 
 The Agent keeps two retry layers distinct.
 
-**Transport retries.** The Agent makes each upstream transport call up to `UPSTREAM_MAX_RETRIES` attempts in total (default `3`: the first attempt and two retries), with exponential backoff (`tenacity`; 1 s, 2 s, …, at most 30 s; a `Retry-After` header on the error replaces the backoff, up to the same 30 s), before the error propagates. It retries only a transient failure: a connection error, a timeout, a `5xx`, a `408` or a `429` (also the Kubernetes API Priority and Fairness `429`). A `429` that names an exhausted quota (for example `insufficient_quota`) and every other `4xx` are raised at once (see [`library-idp.md` → Transport retries](library-idp.md)). The retry primitive is the project-level shared `run_upstream(fn)` helper (`aiac/shared/upstream.py`). It is transport-agnostic: it re-raises the original exception after the final attempt. The Agent applies retry at the **transport boundary**, not at the agent call sites — inside the idp-library `Configuration` (its `_request` helper), inside the provision MCP helper (`_mcp_tools_list`), and inside the provision Kubernetes seam (`uc/onboarding/provision/kube.py`). Each caller then maps the re-raised failure to the upstream status below.
+**Transport retries.** The Agent makes each upstream transport call once and then up to `UPSTREAM_MAX_RETRIES` retries (`2` in the ConfigMap: the first attempt and two retries, 3 attempts in all; `0` is no retry; unset, sentry's default is `3` retries), with exponential backoff (`tenacity`; 1 s, 2 s, …, at most 30 s; a `Retry-After` header on the error replaces the backoff, up to the same 30 s), before the error propagates. It retries only a transient failure: a connection error, a timeout, a `5xx`, a `408` or a `429` (also the Kubernetes API Priority and Fairness `429`). A `429` that names an exhausted quota (for example `insufficient_quota`) and every other `4xx` are raised at once (see [`library-idp.md` → Transport retries](library-idp.md)). The retry primitive is the project-level shared `run_upstream(fn)` helper (`aiac/shared/upstream.py`). It is transport-agnostic: it re-raises the original exception after the final attempt. The Agent applies retry at the **transport boundary**, not at the agent call sites — inside the idp-library `Configuration` (its `_request` helper), inside the provision MCP helper (`_mcp_tools_list`), and inside the provision Kubernetes seam (`uc/onboarding/provision/kube.py`). Each caller then maps the re-raised failure to the upstream status below.
 
 **LLM-seam retries.** The Policy Rules Builder (PRB) retries its own LLM seam with dedicated knobs — `LLM_MAX_RETRIES`, `LLM_RETRY_BACKOFF_MIN`, and `LLM_RETRY_BACKOFF_MAX` (specified in [`aiac-agent/policy-rules-builder.md`](aiac-agent/policy-rules-builder.md)). `UPSTREAM_MAX_RETRIES` does **not** govern LLM calls. It stays for the IdP, MCP, and Kubernetes transport seams only.
 
@@ -383,8 +383,9 @@ src/aiac/
     │   └── start.py                    ← run_start_sequence (start check #4 D30, the resync D28)
     ├── eventbus/                       ← consumer.py (NATS consumer, lifespan); stream.py (stream/consumer config, ensure_stream, ensure_consumer)
     ├── init/                           ← wait_and_provision.py (aiac-init container: health gates + stream provisioning)
-    ├── llm.py                          ← shared LLM seam (client, retry, sanitized LLM errors) for the PRB and the Policy Digester
-    ├── policy_digester/                ← Policy Digester (digest.py, prompts.py)
+    ├── llm.py                          ← re-export of sentry.llm (s-and-p-team/sentry#14): the shared LLM seam (client, retry, sanitized LLM errors)
+    ├── company_policy/                 ← re-export of sentry.policy_split, the company-policy split (s-and-p-team/sentry#14)
+    ├── policy_digester/                ← re-export of sentry.policy_digester, the Policy Digester (s-and-p-team/sentry#14)
     ├── shared/                         ← flatten_role (roles.py); focal_entities.py (resolve_focal_entities — shared by live build() + diagnostic; skips the roles and scopes of every disabled service, except the focus service; gives each candidate role, and each child of a composite own role, the full copy of its role with its kind from the catalog ownership); error_logging.py (log_by_type — per-persona named-logger router); env.py (env_num — tolerant numeric env knobs of the onboarding waits, the MCP discovery timeout and the NATS nak delay)
     ├── uc/
     │   ├── offboarding/
@@ -399,9 +400,10 @@ src/aiac/
     │   │   └── rebuild.py              ← stub: rebuild_policy() returns ([], True); TBD internals
     │   └── role_update/
     │       └── role.py                 ← stub: update_role(role_id) returns ([], True)
-    └── policy_rules_builder/           ← shared; called by the Service Policy Builder (Build and Role sub-agent: not built yet)
-        ├── diagnostic.py               ← parallel diagnostic assembly (START-seeds-text, _audit_diagnostic record-not-raise, terminal _explain)
-        └── diagnostic_models.py        ← ConflictReport + conflict/unevaluated row models
+    └── policy_rules_builder/           ← re-exports of sentry.rules_builder (s-and-p-team/sentry#14); called by the Service Policy Builder
+        ├── diagnostic.py               ← re-export: parallel diagnostic assembly (START-seeds-text, _audit_diagnostic record-not-raise, terminal _explain)
+        ├── diagnostic_models.py        ← re-export: ConflictReport + conflict/unevaluated row models
+        └── diagnostic_survey.py        ← aiac's own: the survey over a service's focal entities, from the IdP configuration service
 ```
 
 Docker build command (run from repo root):
