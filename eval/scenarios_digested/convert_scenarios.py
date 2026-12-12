@@ -1,6 +1,6 @@
 """Thin CLI: batch-convert the eval scenario source policies into digested policies.
 
-A wrapper over ``aiac.agent.policy_digester.digest_policy`` — the single source of truth
+A wrapper over ``sentry.policy_digester.digest_policy`` — the single source of truth
 for the digest prompt. This script owns only file plumbing (reading source ``*.md``,
 writing the digested ``*.md``); the conversion itself is the shared callable, so the
 prompt is never duplicated here.
@@ -19,7 +19,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from aiac.agent.policy_digester import digest_policy
+from sentry.policy_digester import digest_policy
 
 _HERE = Path(__file__).resolve().parent  # eval/scenarios_digested/
 _EVAL = _HERE.parent  # eval/

@@ -39,7 +39,8 @@ SRC = REPO_ROOT / "src"
 sys.path.insert(0, str(REPO_ROOT))  # so ``import test.system.*``/``eval.*`` resolves
 sys.path.insert(0, str(SRC))  # so ``import aiac.*`` resolves
 
-from aiac.agent.policy_digester import digest_policy  # noqa: E402
+from sentry.policy_digester import digest_policy  # noqa: E402
+
 from aiac.policy.model.models import RuleEffect  # noqa: E402
 from eval.correctness_scorer import score_scenario  # noqa: E402
 from eval.prb_direct import build_roles_and_scopes  # noqa: E402

@@ -384,8 +384,6 @@ src/aiac/
     ├── eventbus/                       ← consumer.py (NATS consumer, lifespan); stream.py (stream/consumer config, ensure_stream, ensure_consumer)
     ├── init/                           ← wait_and_provision.py (aiac-init container: health gates + stream provisioning)
     ├── llm.py                          ← re-export of sentry.llm (s-and-p-team/sentry#14): the shared LLM seam (client, retry, sanitized LLM errors)
-    ├── company_policy/                 ← re-export of sentry.policy_split, the company-policy split (s-and-p-team/sentry#14)
-    ├── policy_digester/                ← re-export of sentry.policy_digester, the Policy Digester (s-and-p-team/sentry#14)
     ├── shared/                         ← flatten_role (roles.py); focal_entities.py (resolve_focal_entities — shared by live build() + diagnostic; skips the roles and scopes of every disabled service, except the focus service; gives each candidate role, and each child of a composite own role, the full copy of its role with its kind from the catalog ownership); error_logging.py (log_by_type — per-persona named-logger router); env.py (env_num — tolerant numeric env knobs of the onboarding waits, the MCP discovery timeout and the NATS nak delay)
     ├── uc/
     │   ├── offboarding/
