@@ -428,11 +428,16 @@ printf '%s' "${RESP%$'\n'*}" | jq -e --arg m "$LLM_MODEL" 'any(.data[]?; .id == 
 # Once per cluster (no RETRY_BUDGETS_COUNT=retries key yet), the two retry knobs move to
 # sentry's meaning, the retries after the first attempt: a live N >= 1 (an attempt count)
 # becomes N - 1; any other value (0, negative, not an integer), which meant the default of
-# 3 attempts, becomes 2. The attempts made stay.
-LIVE=$(kubectl get configmap aiac-agent-config -n aiac-system -o json | jq -c '.data // {}
+# 3 attempts, becomes 2. The attempts made stay. A key still at the "2" of the manifest last
+# applied already counts retries, and stays: only a manifest that counts retries has a "2"
+# (a cluster deployed from the sentry refactor before the marker came).
+LIVE=$(kubectl get configmap aiac-agent-config -n aiac-system -o json | jq -c '
+  ((try (.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] | fromjson | .data | objects)
+    catch null) // {}) as $applied
+  | .data // {}
   | if .RETRY_BUDGETS_COUNT != "retries" then
       (reduce ("UPSTREAM_MAX_RETRIES", "LLM_MAX_RETRIES") as $k (.;
-        if has($k) then
+        if has($k) and (.[$k] != "2" or $applied[$k] != "2") then
           ((.[$k] | ltrimstr(" ") | rtrimstr(" ") | tonumber? // 0) as $n
            | .[$k] = (if $n >= 1 and $n == ($n | floor) then ($n - 1 | tostring) else "2" end))
         else . end))
@@ -465,6 +470,11 @@ kubectl rollout status deployment/aiac-agent -n aiac-system
   to `2`), so a cluster keeps
   the attempts it made, and records `RETRY_BUDGETS_COUNT: retries` so a later rebuild changes
   nothing. A cluster deployed fresh from the manifest has both the `2` values and the marker.
+  A cluster deployed from a commit of the sentry refactor before the marker came has the `2`
+  values without it: a key still at the `2` of the last applied manifest
+  (`kubectl.kubernetes.io/last-applied-configuration`; no manifest that counted attempts had a
+  `2`) stays as it is, so it is not moved twice. A value tuned by hand on such a cluster cannot be
+  told from an attempt count and is moved: check it after the rebuild.
 - `.env` must have `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`. If one is missing, the `:?`
   check stops the block before the apply. Then stop and ask. Do not leave the placeholder in the
   ConfigMap.
