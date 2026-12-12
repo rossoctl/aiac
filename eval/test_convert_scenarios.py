@@ -1,7 +1,7 @@
 """Unit tests for the ``convert_scenarios`` CLI.
 
 Pure-logic, unmarked — runs in the default fast pass. The CLI is a THIN wrapper over
-``aiac.agent.policy_digester.digest_policy`` (the single source of truth for the digest
+``sentry.policy_digester.digest_policy`` (the single source of truth for the digest
 prompt), so these tests patch ``digest_policy`` and only assert the CLI's file plumbing:
 single-file conversion and batch conversion of the ``*.md`` scenario policies.
 """
