@@ -52,7 +52,7 @@ test = [
 # src/aiac/pdp/service/policy/opa, src/aiac/policy/model_store/service), and uv.lock (`uv lock`).
 # To work against a local sentry checkout, override it in .venv only:
 # `uv pip install -e ../sentry-core`.
-sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "bf5cfae66c53d216eb80ae2afca4fcba8a740d57" }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "3f7463fefda85b275561d1fa0258f39785670711" }
 
 [tool.uv]
 # cryptography is a transitive dep (jwcrypto -> python-keycloak). Floor it at
